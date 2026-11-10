@@ -1,6 +1,8 @@
 # Player data: GUIDs and raw IP addresses. Never commit.
-TeamBalanceRatings.ini
-TeamBalanceSightings.ini
+# (any copy: TeamBalanceRatings-OLD.ini, backups, etc.)
+TeamBalanceRatings*.ini
+TeamBalanceSightings*.ini
+TeamBalanceHistory*.ini
 
 # Real settings for the ratings upload script (FTP login). The
 # .example.psd1 copy is committed instead.
@@ -21,3 +23,16 @@ MutTeamBalance.ini
 # Python
 __pycache__/
 *.pyc
+
+# Server and stats logs from test runs: player names, GUIDs, IPs
+Game-Logs/
+# Lists of flagged stats logs: player names, match IDs
+FlaggedMatches*
+# Copies of the servers' stats logs and reports made from them, if ever
+# pointed inside the repo: stats logs (logins, IPs), GUIDs, names, the IP salt
+ServerLogs/
+GuidLinkReport*
+Sightings*.csv
+LogIndex.csv
+ReportSalt.txt
+SyncHistory.log
