@@ -1,21 +1,21 @@
 # ==========================================
 # BuildLogo.ps1
 # Draws the pictures of the team display (32-bit TGA with alpha):
-#   TeamBalanceTeams_V1\Textures\Logo.tga   256x128, the mutator's logo (left)
+#   TeamBalanceTeams_V2\Textures\Logo.tga   256x128, the mutator's logo (left)
 #                                           and, for when balancing is off,
 #                                           the vote-off sign (icon 11) at
 #                                           the same size (right)
-#   TeamBalanceTeams_V1\Textures\Icons.tga  256x512, 64x64 icons for the
+#   TeamBalanceTeams_V2\Textures\Icons.tga  256x512, 64x64 icons for the
 #                                           match timeline and after the
 #                                           names (32 cells, 4 to a row)
-#   TeamBalanceTeams_V1\Textures\Dashes.tga 64x8, white dashes on clear,
+#   TeamBalanceTeams_V2\Textures\Dashes.tga 64x8, white dashes on clear,
 #                                           repeated along the timeline's
 #                                           dashed lines (rows 0-3: 38 of
 #                                           every 64 on) and dotted lines
 #                                           (rows 4-7: 21 of every 64), so
 #                                           each line is one tile
 # Run it once, when they change - then the client package needs a new name
-# (TeamBalanceTeams_V2), like any change to it after its release.
+# (TeamBalanceTeams_V3), like any change to it after its release.
 #
 # The logo: a round badge split Red | Blue (the teams as the display shows
 # them, Red on the left), a white ring, and a white balance scale with a gold
@@ -63,7 +63,7 @@ param(
 Add-Type -AssemblyName System.Drawing
 
 $Repo   = Split-Path -Parent $PSScriptRoot
-$OutTga = Join-Path $Repo "TeamBalanceTeams_V1\Textures\Logo.tga"
+$OutTga = Join-Path $Repo "TeamBalanceTeams_V2\Textures\Logo.tga"
 $Size   = 128
 
 $Red   = [System.Drawing.Color]::FromArgb(255, 255, 80, 80)
@@ -510,7 +510,7 @@ function Save-Tga($Bmp, [string]$Path) {
     finally { $Out.Close(); $Bmp.UnlockBits($Data) }
 }
 
-$OutIcons = Join-Path $Repo "TeamBalanceTeams_V1\Textures\Icons.tga"
+$OutIcons = Join-Path $Repo "TeamBalanceTeams_V2\Textures\Icons.tga"
 $Logo = New-LogoPair $Size
 $Icons = New-Icons 256
 if ($Preview -ne "") {
@@ -521,7 +521,7 @@ if ($Preview -ne "") {
     $Big.Save(($Preview -replace '\.png$', '-icons.png'), [System.Drawing.Imaging.ImageFormat]::Png)
     $Big.Dispose()
 }
-$OutDashes = Join-Path $Repo "TeamBalanceTeams_V1\Textures\Dashes.tga"
+$OutDashes = Join-Path $Repo "TeamBalanceTeams_V2\Textures\Dashes.tga"
 $Dashes = New-Dashes
 Save-Tga $Logo $OutTga
 Save-Tga $Icons $OutIcons

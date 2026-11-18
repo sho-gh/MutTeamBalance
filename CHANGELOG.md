@@ -5,6 +5,20 @@ License, version 3 or later, with an additional permission for combining it
 with Unreal Tournament 2004 (see NOTICE). Versions up to 1.1.1 were released
 into the public domain (The Unlicense) and stay so.
 
+## 1.2.0 (2026-11-12)
+
+- Uneven team sizes count the extra player (`bUnevenTotals`): with sizes one
+  apart, the gap compares team totals, so the bigger team gets the weaker
+  players.
+- A player who joins during the match is swapped with one on the other team
+  if needed (`bJoinSwaps`).
+- The teams are checked after a player leaves (`bLeaveRebalance`,
+  `LeaveWaitSeconds`).
+- A notice when a player joins or leaves and the teams will be checked.
+- Swaps say which team they boost.
+- The hint for spectators once a map.
+- New client package `TeamBalanceTeams_V2`.
+
 ## 1.1.2 (2026-11-10)
 
 - Player score `MuWeight` × Mu + `EloWeight` × Elo (default 0.70 × Mu +

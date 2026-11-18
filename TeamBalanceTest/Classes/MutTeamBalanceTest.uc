@@ -29,6 +29,7 @@
 //     match into overtime (the OT mark on the timeline). "mutate tbswitch
 //     <name>" (or "me") switches a player the way they would themselves
 //     (the timeline's hollow arrow, not the balancer's solid one).
+//     "mutate tbleave <name>" makes a bot leave the server (the leave check).
 //   * "mutate tbping <name> <ms> [loss]" gives a bot a ping and packet loss
 //     (%), shown on the pre-match team display (here bots' pings show too).
 //   * "mutate tbspree <name> <kills>" / "mutate tbmulti <name> <kills>" (or
@@ -522,6 +523,31 @@ function TestSwitch(string PlayerName, PlayerController Sender)
     TestTell(Sender, C.PlayerReplicationInfo.PlayerName $ " switched to " $ TeamName(NewTeam) $ " (own switch, test).");
 }
 
+// "mutate tbleave <name>": that bot leaves the server, as a player who
+// disconnects would (the leave check, bLeaveRebalance). The game's KillBot
+// lowers MinPlayers, so no bot comes in its place.
+function TestLeave(string PlayerName, PlayerController Sender)
+{
+    local Controller C;
+    local string S;
+
+    for (C = Level.ControllerList; C != None; C = C.NextController)
+        if (Bot(C) != None && C.PlayerReplicationInfo != None && C.PlayerReplicationInfo.PlayerName ~= PlayerName)
+            break;
+    if (C == None || DeathMatch(Level.Game) == None)
+    {
+        TestTell(Sender, "No bot " $ PlayerName $ ". Players leave with disconnect or spectate.");
+        return;
+    }
+    S = C.PlayerReplicationInfo.PlayerName;
+    if (C.PlayerReplicationInfo.Team != None)
+        S = S $ " left " $ TeamName(C.PlayerReplicationInfo.Team.TeamIndex);
+    else
+        S = S $ " left";
+    DeathMatch(Level.Game).KillBot(C);
+    TestTell(Sender, S $ " (test). The teams are checked in " $ LeaveWaitSeconds $ " s.");
+}
+
 // "mutate tbcap red|blue [name]" or "mutate tbcap <name>" (or "me"): a
 // capture (the team's score, no goal check) credited to that player - with
 // only a team, to the first player found on it - for their team (the game's
@@ -726,6 +752,8 @@ function Mutate(string MutateString, PlayerController Sender)
         TestCap(Rest, Sender);
     else if (Cmd ~= "tbswitch" && Rest != "")
         TestSwitch(Rest, Sender);
+    else if (Cmd ~= "tbleave" && Rest != "")
+        TestLeave(Rest, Sender);
     else if (Cmd ~= "tbping" && Rest != "")
         TestPing(Rest, Sender);
     else if (Cmd ~= "tbspree" && Rest != "")

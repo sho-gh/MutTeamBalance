@@ -1,6 +1,6 @@
 //=============================================================================
 // MutTeamBalance
-// Version: 1.1.2
+// Version: 1.2.0
 //
 // Copyright (C) 2026 Silly Hats Only (sho-gh). Licensed under the GNU General
 // Public License, version 3 or later, with an additional permission for
@@ -28,7 +28,7 @@ const RecheckInterval = 15.0;    // mid-match skill check again after this, even
 const PollInterval    = 0.25;  // fast tick: only watches queued moves
 const SlowInterval    = 2.0;   // full roster/balance work
 const NewPlayerSigma  = 8.333;
-const Version         = "1.1.2";
+const Version         = "1.2.0";
 const MsgPackage     = "TeamBalanceMsg_V3";  // must match the class'...' references below
 const NoticeTimeout   = 30.0;  // give up on a "you are now on X" spawn notice after this
 const RankOnJoinDelay = 5.0;   // bShowRankOnJoin: seconds after joining
@@ -40,7 +40,7 @@ const WinChanceSlope   = 2.2;     // win-chance curve slope x score spread (stat
 const RefMuWeight      = 0.70;    // SpreadMargin is in score points at these weights
 const RefEloWeight     = 0.21;
 const MinSpreadPlayers = 20;      // fewer rated players: no spread, the fixed points are used
-const TeamsPackage     = "TeamBalanceTeams_V1";   // team display; must match the class'...' references below
+const TeamsPackage     = "TeamBalanceTeams_V2";   // team display; must match the class'...' references below
 const MinDisplaySeconds = 3;      // the teams show at least this long, even if everyone is ready
 const DisplayBaseSeconds = 15;    // the teams show this long plus TeamDisplayPerPlayer per human player...
 const OffDisplaySeconds = 10;     // ...or this long while balancing is off (nothing to do but look)
@@ -117,6 +117,10 @@ var config int            HistoryIdleMinutes;     // ...forgotten after this lon
 var config float          SpreadMargin;           // a gap this much worse is accepted to move a less-moved player
 var config bool           bLogSpectatorJoins;     // write the stats team line the game leaves out for spectators who join
 var config bool           bMidMatchBalance;       // during the match, balance by skill (off = only sizes 2+ apart)
+var config bool           bJoinSwaps;             // during the match, swap a joiner who tips the gap with one player (also with bMidMatchBalance off)
+var config bool           bLeaveRebalance;        // during the match, after a player leaves, one move or swap of anyone if the gap is over the tolerance (also with bMidMatchBalance off)
+var config int            LeaveWaitSeconds;       // ...this long after the last leave (a player who joins meanwhile is left to bJoinSwaps)
+var config bool           bUnevenTotals;          // sizes one apart: the gap compares team totals, not averages
 var config int            TeamDisplaySeconds;     // before the match, show the teams at most this long (0 = off; clients download TeamsPackage)
 var config int            TeamDisplayPerPlayer;   // ...for DisplayBaseSeconds plus this per human player
 var config int            TeamDisplayJoinSeconds; // ...plus this for each player who arrives meanwhile
@@ -199,7 +203,13 @@ var array<byte>       PendQuiet;        // 1 = done at once (MoveMode/SwapMode),
 var array<float>      PendTold;         // when each queued player was last told (respawn reminders)
 var array<float>      PendPartnerTold;
 var array<float>      PendShowAt;       // when the public "will switch" line is due (0 = shown already, or quiet)
+var array<string>     PendNote;         // the reason, first on its chat lines ("A player left."; "" = none)
 var bool bEscalated;                    // this pass is dealing with a big gap
+var bool bJoinerPass;                   // this pass is only for a player who joined (bJoinSwaps, bMidMatchBalance off)
+var bool  bLeavePass;                   // this pass follows a leave (bLeaveRebalance): anyone may be moved or swapped
+var float LeaveDue;                     // when the leave pass is due (0 = none)
+var int   LeaveCount;                   // players who left since the leave passes began (the chat's reason)
+var int   LeaveSwitches;                // leave passes still allowed: one switch per player who left
 var bool bUneven;                       // team sizes 2 or more apart (see UnevenTeams)
 var bool bPreferOthers;                 // first search: leave players below alone if anyone else will do
 var bool bStartPass;                    // ...players moved in warmup (match-start pass only)
@@ -291,6 +301,7 @@ var bool   bTLOn;                       // ...as last recorded
 var int    TLSwitchCount, TLJoinCount, TLLeaveCount;
 var array<int>  TLPID;                  // during the match: who is on which team, as WatchTeams saw it last
 var array<byte> TLTeam;                 // (the timeline's joins, leaves and switches, and own switches)
+var array<string> TLName;               // ...and their names (a player who left is gone when WatchTeams sees it: NoteLeave's notice)
 var bool   bTeamsNoted;                 // ...WatchTeams has noted the teams since the match started
 var bool   bWarmupOn, bWarmupReset;     // UTComp's warmup was on at the match start; its end restarted the match's counts (GameReset)
 var int    TLOvertime;                  // when overtime began (0: no overtime)
@@ -308,7 +319,8 @@ var array<int>              DisplayPinSeen;    // ...and its PinReports
 var array<int>              DisplayBudget;     // ...the characters of text it may still get at this moment (TakeBudget),
 var array<float>            DisplayBudgetAt;   // ...which moment that is,
 var array<int>              DisplayWaiting;    // ...and its texts that didn't fit, as bits (LinkText numbers; SendTexts)
-var array<byte>             DisplaySpecHint;   // ...and whether the player was told how to hide the spectator view since they last started spectating (HintSpecView)
+var array<byte>             DisplaySpecHint;   // ...and whether the player's spectator hint is done (HintSpecView)
+var array<string>           SpecHintTold;      // HintSpecView: the GUIDs (RosterKey) told on this map
 var string LinkWant[19];                // UpdateLinks: what each display text (LinkText) should be now
 var bool  bByRequest;                   // ExecuteMove is doing a switch the player asked for
 var array<int>  ReqAsk;                 // PrepareRequests: roster indexes of the players who asked
@@ -498,6 +510,7 @@ function CollectSettings()
     NoteSetting("TargetWinChance", Fmt1(TargetWinChance));
     NoteSetting("Tolerance", Fmt2(Tolerance));
     NoteSetting("TargetGap", Fmt2(TargetGap));
+    NoteSetting("bUnevenTotals", string(bUnevenTotals));
     NoteSetting("EscalationFactor", Fmt2(EscalationFactor));
     NoteSetting("MoveCooldown", string(MoveCooldown));
     NoteSetting("JoinGraceSeconds", string(JoinGraceSeconds));
@@ -513,6 +526,9 @@ function CollectSettings()
     NoteSetting("HistoryIdleMinutes", string(HistoryIdleMinutes));
     NoteSetting("SpreadMargin", Fmt2(SpreadMargin));
     NoteSetting("bMidMatchBalance", string(bMidMatchBalance));
+    NoteSetting("bJoinSwaps", string(bJoinSwaps));
+    NoteSetting("bLeaveRebalance", string(bLeaveRebalance));
+    NoteSetting("LeaveWaitSeconds", string(LeaveWaitSeconds));
     NoteSetting("TeamDisplaySeconds", string(TeamDisplaySeconds));
     NoteSetting("TeamDisplayPerPlayer", string(TeamDisplayPerPlayer));
     NoteSetting("TeamDisplayJoinSeconds", string(TeamDisplayJoinSeconds));
@@ -1047,7 +1063,13 @@ function ShowStatus(PlayerController PC)
     // One short line each: state, then settings, ratings and votes
     S = Chr(10) $ "Score " $ ScoreFormula() $ " | Tolerance " $ Fmt1(TolPts) $ WinNote(TolPts)
       $ Chr(10) $ "Ratings: " $ RatingsInfo $ ".";
-    if (!bMidMatchBalance)
+    if (!bMidMatchBalance && bJoinSwaps && bLeaveRebalance)
+        S = S $ Chr(10) $ "Mid-match: team sizes 2 or more apart are fixed. Joins and leaves are checked.";
+    else if (!bMidMatchBalance && bLeaveRebalance)
+        S = S $ Chr(10) $ "Mid-match: team sizes 2 or more apart are fixed. Leaves are checked.";
+    else if (!bMidMatchBalance && bJoinSwaps)
+        S = S $ Chr(10) $ "Mid-match: team sizes 2 or more apart are fixed, and a joiner may be swapped.";
+    else if (!bMidMatchBalance)
         S = S $ Chr(10) $ "Mid-match: only team sizes 2 or more apart are fixed.";
     if (bAllowVoteOff)
     {
@@ -1154,7 +1176,7 @@ function bool PreStartDue()
 //   bReviewingJumpSpots is set, it takes no countdown step, and the waiting
 //   screen says "You are NOT READY. Press Fire!" / "You are READY". When the
 //   game would start counting down (enough players in, NetWait), every player
-//   sees the teams (TeamBalanceTeams_V1) for TeamDisplaySeconds, or until
+//   sees the teams (TeamBalanceTeams_V2) for TeamDisplaySeconds, or until
 //   every player has clicked Ready (at least MinDisplaySeconds); then the
 //   countdown runs (3, 2, 1) and the teams stay up until the match starts.
 //   The pre-start pass runs when the teams show, so the teams on screen are
@@ -1354,7 +1376,7 @@ function EndDisplay()
 }
 
 // !teams menu / "mutate tbmenu": the player's team display settings, a
-// window on their client (TeamBalanceTeams_V1.TeamBalanceMenu; the client's
+// window on their client (TeamBalanceTeams_V2.TeamBalanceMenu; the client's
 // own "TeamsDisplay menu" opens it too).
 function OpenDisplayMenu(PlayerController PC)
 {
@@ -1472,9 +1494,9 @@ function TimelineTick()
 // without the team display: a player new on a team joined it, one gone left,
 // one on the other team switched themselves (NoteOwnSwitch; the balancer's
 // moves update TLTeam in ExecuteMove, so they don't count here). The joins,
-// leaves and switches go on the match timeline while it runs. The first
-// check of the match (and after UTComp's warmup: GameReset) only notes the
-// teams.
+// leaves and switches go on the match timeline while it runs, and a leave
+// starts the wait for the leave pass (NoteLeave). The first check of the
+// match (and after UTComp's warmup: GameReset) only notes the teams.
 function WatchTeams()
 {
     local Controller C;
@@ -1500,6 +1522,7 @@ function WatchTeams()
             if (TLPID[i] == PRI.PlayerID)
                 break;
         Seen[i] = 1;
+        TLName[i] = PRI.PlayerName;
         if (i == TLPID.Length)
         {
             TLPID[i] = PRI.PlayerID;
@@ -1509,6 +1532,8 @@ function WatchTeams()
                 TimelineEvent(TLJoins, T, Team);
                 TLJoinCount++;
             }
+            if (!bFirst)
+                NoteJoin(PRI.PlayerName, Team);
         }
         else if (TLTeam[i] != Team)
         {
@@ -1534,10 +1559,115 @@ function WatchTeams()
             TimelineEvent(TLLeaves, T, TLTeam[i]);
             TLLeaveCount++;
         }
+        NoteLeave(TLName[i], TLTeam[i]);
         TLPID.Remove(i, 1);
         TLTeam.Remove(i, 1);
+        TLName.Remove(i, 1);
         Seen.Remove(i, 1);
     }
+}
+
+// A player left a team during the match (WatchTeams): with bLeaveRebalance
+// the teams are checked LeaveWaitSeconds after the last leave (SlowTimer), so
+// a player who reconnects, or someone who takes the free place, comes first.
+// Each player who left allows one switch (LeaveSwitches).
+function NoteLeave(string Who, int Team)
+{
+    if (!bLeaveRebalance)
+        return;
+    LeaveDue = Level.TimeSeconds + Max(LeaveWaitSeconds, 0);
+    LeaveCount++;
+    LeaveSwitches++;
+    NoticeCheckDue(Who, Team, false, Max(LeaveWaitSeconds, CooldownLeft()));
+}
+
+// A player joined a team. The joiner check (bJoinSwaps, or mid-match
+// balancing) comes as soon as the cooldown allows: everyone is told if it
+// will act. While leave passes are to come, with bJoinSwaps the joiner check
+// deals with the joiner (a swap with them if needed), so they take the place
+// of one player who left: one switch fewer.
+function NoteJoin(string Who, int Team)
+{
+    if (bJoinSwaps || bMidMatchBalance)
+        NoticeCheckDue(Who, Team, true, CooldownLeft());
+    if (LeaveDue <= 0.0 || !bJoinSwaps)
+        return;
+    LeaveSwitches--;
+    if (LeaveSwitches > 0)
+    {
+        Log("[TeamBalance] a player joined after " $ LeaveCount $ PlayerWord(LeaveCount) $ " left: "
+            $ LeaveSwitches $ " leave " $ Eval(LeaveSwitches == 1, "switch", "switches") $ " still allowed");
+        return;
+    }
+    EndLeavePasses();
+    Log("[TeamBalance] a player joined after a leave: the joiner check comes instead of the leave check");
+}
+
+function EndLeavePasses()
+{
+    LeaveDue = 0.0;
+    LeaveCount = 0;
+    LeaveSwitches = 0;
+}
+
+// Whole seconds until MoveCooldown has passed since the last switch (0: now).
+function int CooldownLeft()
+{
+    return Max(int(LastActionTime + MoveCooldown - Level.TimeSeconds + 0.99), 0);
+}
+
+// A player joined or left a team during the match, and the gap is now over
+// the tolerance, so a check will act in Secs seconds (the joiner check, or
+// the leave check): everyone is told at the top, "Sam left Red - Teams
+// checked in 30s" / "Sam joined Blue - Checking teams". Nothing when the
+// teams stay within the tolerance, when the sizes are 2 or more apart (fixed
+// at once, with its own notice), near the end, or with balancing off.
+// TeamBalanceMsg_V3 has no such notice and can't change: the text goes
+// through each player's link (TeamBalanceTeams_V2: NoticeText, Notices) and
+// their view shows it in the same place (TeamBalanceNotice). Players without
+// a link, and everyone with bTopMessages off, get it as a chat line.
+function NoticeCheckDue(string Who, int Team, bool bJoined, int Secs)
+{
+    local Controller C;
+    local string Top, Line, When, Verb;
+    local int i;
+
+    if (!bAnnounce || !BalancingActive() || NearEnd() || Team < 0 || Team > 1)
+        return;
+    BuildRoster();
+    if (GCtrl.Length < MinPlayersForBalance || UnevenTeams() || Gap() <= TolPts)
+        return;
+    if (Secs <= 1)    // a joiner's check: as soon as the cooldown allows (within 2 s)
+        When = "Checking teams";
+    else
+        When = "Teams checked in " $ Secs $ "s";
+    Verb = " left ";
+    if (bJoined)
+        Verb = " joined ";
+    // as TeamBalanceMsg_V3 writes its notices: white, the team in its colour
+    if (Team == 0)
+        Top = Chr(27) $ Chr(255) $ Chr(64) $ Chr(64) $ "Red";
+    else
+        Top = Chr(27) $ Chr(80) $ Chr(140) $ Chr(255) $ "Blue";
+    Top = Who $ Chr(27) $ Chr(255) $ Chr(255) $ Chr(255) $ Verb $ Top
+        $ Chr(27) $ Chr(255) $ Chr(255) $ Chr(255) $ " - " $ When;
+    Line = Who $ Verb $ TeamName(Team) $ ". " $ When $ ".";
+    for (C = Level.ControllerList; C != None; C = C.NextController)
+    {
+        if (PlayerController(C) == None)
+            continue;
+        for (i = 0; i < DisplayPC.Length; i++)
+            if (DisplayPC[i] == C)
+                break;
+        if (bTopMessages && i < DisplayPC.Length && DisplayLink[i] != None)
+        {
+            DisplayLink[i].NoticeText = Top;
+            DisplayLink[i].Notices++;
+        }
+        else
+            SendChatLine(PlayerController(C), Prefixed(Line));
+    }
+    Log("[TeamBalance] " $ Who $ Verb $ TeamName(Team) $ " - " $ When $ " | " $ TeamSummary(true));
 }
 
 // The team display shows bots' pings too (only the test build, which can
@@ -1634,7 +1764,7 @@ function TimelineSample(int T)
         Value = ".";
     else
     {
-        G = Sum0 / N0 - Sum1 / N1;
+        G = SignedGap(Sum0, N0, Sum1, N1);
         TLGapNow = G;
         if (Abs(G) > Abs(TLMaxGap))
         {
@@ -1939,9 +2069,10 @@ function UpdateDisplayLinks()
                 break;
         if (i < DisplayPC.Length)
             continue;
-        L = Spawn(class'TeamBalanceTeams_V1.TeamBalanceTeams', PC);
+        L = Spawn(class'TeamBalanceTeams_V2.TeamBalanceTeams', PC);
         if (L == None)
             continue;
+        L.OwnerPRI = PC.PlayerReplicationInfo;    // only that player's client draws it
         DisplayPC[i]   = PC;
         DisplayLink[i] = L;
         DisplaySeen[i] = 0;
@@ -2260,10 +2391,10 @@ function TeamScores(out string Avg0, out string Avg1, out string Ratings)
         Avg1 = Fmt1(Sum1 / N1);
     }
     // "Gap 3.0 | Tolerance 4.1", as at the end of the chat team line (none
-    // while a team has nobody to compare)
+    // while a team has nobody to compare), "| Red +1 player" with uneven sizes
     LastGapLine = "";
     if (N0 > 0 && N1 > 0)
-        LastGapLine = "Gap " $ Fmt1(Abs(Sum0 / N0 - Sum1 / N1)) $ " | Tolerance " $ Fmt1(TolPts);
+        LastGapLine = "Gap " $ Fmt1(Abs(SignedGap(Sum0, N0, Sum1, N1))) $ " | Tolerance " $ Fmt1(TolPts) $ SizeTag();
     Ratings = "";
     if (bDisplayRatings)
     {
@@ -2299,6 +2430,12 @@ function string DisplayNote()
         return S $ "Team Balancing is OFF.";
     if (bMidMatchBalance)
         S = S $ "Mid-match balancing: ON, balanced by rating.";
+    else if (bJoinSwaps && bLeaveRebalance)
+        S = S $ "Mid-match balancing: Uneven teams (2+ players apart), joins and leaves.";
+    else if (bJoinSwaps)
+        S = S $ "Mid-match balancing: Uneven teams (2+ players apart) and players who join.";
+    else if (bLeaveRebalance)
+        S = S $ "Mid-match balancing: Uneven teams (2+ players apart) and players who leave.";
     else
         S = S $ "Mid-match balancing: Uneven teams only (2+ players apart).";
     if (bAllowVoteOff)    // the roster of the last BuildRoster (at most a second old)
@@ -2356,32 +2493,45 @@ function PollPins()
 
 // Spectating during the match, the player's client can show the spectator
 // view (TeamBalanceTeamsView.SpectatorView; off until they turn it on, and
-// the client keeps that); each time they start spectating (or the match
-// starts while they do), how to show it, or how to hide it when it is on
-// (the client says which: the link's bSpecViewOn; till then no hint).
+// the client keeps that); the first time they spectate during the match
+// (or the match starts while they do), how to show it, or how to hide it
+// when it is on (the client says which: the link's bSpecViewOn; till then no
+// hint). Once a map for each GUID (SpecHintTold): not again when they play
+// and spectate again or reconnect, nor for more spectators from the same
+// game (a livestream's cameras). None for a player who turned the
+// reminders off in the settings window (the link's bNoReminders).
 function HintSpecView()
 {
-    local int i;
+    local int i, k;
     local PlayerReplicationInfo PRI;
     local bool bOn;
+    local string Key;
 
     bOn = !Level.Game.bGameEnded && Level.Game.GameReplicationInfo != None
         && Level.Game.GameReplicationInfo.bMatchHasBegun;
+    if (!bOn)
+        return;
     for (i = 0; i < DisplayLink.Length; i++)
     {
-        if (DisplayLink[i] == None || DisplayPC[i] == None)
+        if (DisplayLink[i] == None || DisplayPC[i] == None || DisplaySpecHint[i] != 0)
             continue;
         PRI = DisplayPC[i].PlayerReplicationInfo;
-        if (PRI == None || !PRI.bOnlySpectator)
-            DisplaySpecHint[i] = 0;    // playing: told again when they spectate
-        else if (DisplaySpecHint[i] == 0 && bOn && !DisplayLink[i].bShow && DisplayLink[i].bSpecKnown)
-        {
-            DisplaySpecHint[i] = 1;
-            if (DisplayLink[i].bSpecViewOn)
-                Tell(DisplayPC[i], Cmd("!teams") $ " hides or shows the spectator view.");
-            else
-                Tell(DisplayPC[i], "Use " $ Cmd("!teams") $ " to display the enhanced spectator view.");
-        }
+        if (PRI == None || !PRI.bOnlySpectator || DisplayLink[i].bShow || !DisplayLink[i].bSpecKnown)
+            continue;
+        DisplaySpecHint[i] = 1;
+        if (DisplayLink[i].bNoReminders)
+            continue;
+        Key = RosterKey(DisplayPC[i]);
+        for (k = 0; k < SpecHintTold.Length; k++)
+            if (SpecHintTold[k] == Key)
+                break;
+        if (k < SpecHintTold.Length)
+            continue;    // told already on this map
+        SpecHintTold[k] = Key;
+        if (DisplayLink[i].bSpecViewOn)
+            Tell(DisplayPC[i], Cmd("!teams") $ " hides or shows the spectator view.");
+        else
+            Tell(DisplayPC[i], "Use " $ Cmd("!teams") $ " to display the enhanced spectator view.");
     }
 }
 
@@ -2551,7 +2701,7 @@ function bool SwitchFits(int dN, float dS, out float G)
     B = N1 - dN;
     if (A < 1 || B < 1 || IAbs(A - B) > ReqDLim)
         return false;
-    G = Abs((Sum0 + dS) / A - (Sum1 - dS) / B);
+    G = Abs(SignedGap(Sum0 + dS, A, Sum1 - dS, B));
     return G <= ReqGLim + 0.001;
 }
 
@@ -2821,6 +2971,10 @@ function ReadLiveSettings()
     SpreadMargin              = default.SpreadMargin;
     bLogSpectatorJoins        = default.bLogSpectatorJoins;
     bMidMatchBalance          = default.bMidMatchBalance;
+    bJoinSwaps                = default.bJoinSwaps;
+    bLeaveRebalance           = default.bLeaveRebalance;
+    LeaveWaitSeconds          = default.LeaveWaitSeconds;
+    bUnevenTotals             = default.bUnevenTotals;
     TeamDisplaySeconds        = default.TeamDisplaySeconds;    // 0 <-> more needs a new map (the client package)
     TeamDisplayPerPlayer      = default.TeamDisplayPerPlayer;
     TeamDisplayJoinSeconds    = default.TeamDisplayJoinSeconds;
@@ -3008,7 +3162,10 @@ function SlowTimer()
         SaveLineup();
     }
     if (!bActive || Level.Game.bGameEnded)
+    {
+        EndLeavePasses();    // none for a leave while balancing was off
         return;
+    }
 
     Sig = RosterSignature();
     BuildRoster();    // ProcessPending may have changed teams
@@ -3017,6 +3174,24 @@ function SlowTimer()
     {
         RunBalance(true, None);
         LastRecheck = Level.TimeSeconds;
+    }
+    else if (!bDisplay && !bHolding && !bUneven && LeaveDue > 0.0 && Level.TimeSeconds >= LeaveDue
+             && PendCtrl.Length == 0 && Level.TimeSeconds - LastActionTime >= MoveCooldown)
+    {
+        // A player left LeaveWaitSeconds ago (bLeaveRebalance): one move or
+        // swap of anyone, if the gap is over the tolerance. Sizes 2 or more
+        // apart are fixed first (next branch), this pass after the cooldown.
+        // One switch per player who left: while some are still allowed, the
+        // next pass comes once this switch is done (PendCtrl) and the
+        // cooldown is over. A pass that switches nobody ends them (within
+        // the tolerance, no move would help, or too late in the match).
+        bLeavePass = true;
+        RunBalance(false, None);
+        bLeavePass = false;
+        LastRecheck = Level.TimeSeconds;
+        LeaveSwitches--;
+        if (PendCtrl.Length == 0 || LeaveSwitches <= 0)
+            EndLeavePasses();
     }
     else if (!bDisplay && !bHolding    // the team display balances, once it shows (DisplayTick)
              && (bUneven    // sizes 2 or more apart: act now, no cooldown
@@ -3027,7 +3202,30 @@ function SlowTimer()
         RunBalance(false, None);
         LastRecheck = Level.TimeSeconds;
     }
+    else if (!bDisplay && !bHolding && bJoinSwaps && !SkillChecksNow() && JoinerOnTeam()
+             && (Sig != LastSig || Level.TimeSeconds - LastRecheck >= RecheckInterval)
+             && Level.TimeSeconds - LastActionTime >= MoveCooldown)
+    {
+        // Mid-match balancing off: a pass only for a player who joined, who
+        // may be swapped with one player (FindBestAction); no escalation.
+        bJoinerPass = true;
+        RunBalance(false, None);
+        bJoinerPass = false;
+        LastRecheck = Level.TimeSeconds;
+    }
     LastSig = Sig;
+}
+
+// A player who joined during the match lately (IsNewPlayer) is on a team, so
+// bJoinSwaps may swap them. Uses the roster as built last.
+function bool JoinerOnTeam()
+{
+    local int i;
+
+    for (i = 0; i < GCtrl.Length; i++)
+        if (IsNewPlayer(GCtrl[i]))
+            return true;
+    return false;
 }
 
 // Balancing by skill (the team gap) right now: always before the match, and
@@ -3278,15 +3476,68 @@ function Recompute()
     }
 }
 
-// Gap in AVERAGE score per player (fair for odd team sizes).
+// The gap between the teams, either way round (SignedGap). Leaves N0, N1,
+// Sum0 and Sum1 for the teams as they are now.
 function float Gap()
+{
+    Recompute();
+    return Abs(SignedGap(Sum0, N0, Sum1, N1));
+}
+
+// Red's lead over Blue in score points per player. Even sizes: the difference
+// of the averages. Uneven sizes (bUnevenTotals): the difference of the team
+// totals per player of an average-sized team, which is the same thing when
+// the sizes are even. An extra player counts with their own score, so the
+// bigger team needs the lower average. In the 2025-26 logs a team with one
+// player more won 79% when the averages were within the tolerance; the
+// totals fit those matches best (see v1.2.0). With an empty team: the other
+// team's average, as before.
+function float SignedGap(float S0, int Num0, float S1, int Num1)
 {
     local float A0, A1;
 
+    if (bUnevenTotals && Num0 != Num1 && Num0 > 0 && Num1 > 0)
+        return (S0 - S1) / (0.5 * (Num0 + Num1));
+    if (Num0 > 0) A0 = S0 / Num0;
+    if (Num1 > 0) A1 = S1 / Num1;
+    return A0 - A1;
+}
+
+// With uneven sizes (and bUnevenTotals), a second chat line under the team
+// line, so a small gap between very different averages makes sense: "Red has
+// +1 player, Blue's average boosted." Starts with a line break.
+function string SizeNote()
+{
+    local int D;
+
     Recompute();
-    if (N0 > 0) A0 = Sum0 / N0;
-    if (N1 > 0) A1 = Sum1 / N1;
-    return Abs(A0 - A1);
+    D = N0 - N1;
+    if (!bUnevenTotals || D == 0 || N0 == 0 || N1 == 0)
+        return "";
+    if (D > 0)
+        return Chr(10) $ "Red has +" $ D $ PlayerWord(D) $ ", Blue's average boosted.";
+    return Chr(10) $ "Blue has +" $ (-D) $ PlayerWord(-D) $ ", Red's average boosted.";
+}
+
+// The same for the team display's gap line: " | Red +1 player".
+function string SizeTag()
+{
+    local int D;
+
+    Recompute();
+    D = N0 - N1;
+    if (!bUnevenTotals || D == 0 || N0 == 0 || N1 == 0)
+        return "";
+    if (D > 0)
+        return " | Red +" $ D $ PlayerWord(D);
+    return " | Blue +" $ (-D) $ PlayerWord(-D);
+}
+
+static function string PlayerWord(int N)
+{
+    if (N == 1)
+        return " player";
+    return " players";
 }
 
 // !balance while a queued switch is still waiting: say which one.
@@ -3422,7 +3673,9 @@ function GameReset()
     ResetRewards();
     TLPID.Length = 0;
     TLTeam.Length = 0;
+    TLName.Length = 0;
     bTeamsNoted = false;
+    EndLeavePasses();
     Log("[TeamBalance] UTComp's warmup is over: the match's moves, own switches and rewards start again");
 }
 
@@ -3491,17 +3744,24 @@ function bool NearEnd()
 
 // Finds the best move (and, at match start/warmup or when escalated, the best swap).
 // Size rule: teams must stay within 1 player of each other.
+// bJoinSwaps: during the match, a player who joined lately (IsNewPlayer) may
+// also be swapped with anyone movable on the other team. Under team totals a
+// joiner tips the gap whichever team they join (or they can only fill the
+// smaller team), so moving the joiner alone would rarely help.
+// bLeavePass (bLeaveRebalance): after a leave, anyone may be moved or swapped
+// (one switch a pass; one pass per player who left).
 function bool FindBestAction(float GapNow, bool bFull, out int BestA, out int BestB)
 {
     local int i, j, D0, D, Best;
     local float G, Limit;
-    local bool bOpen;
+    local bool bOpen, bJoinSwap;
 
     Recompute();
     NoteRecent();
     ClearCandidates();
     D0 = IAbs(N0 - N1);
-    bOpen = (bFull || bEscalated || D0 > 1);
+    bOpen = (bFull || bEscalated || bLeavePass || D0 > 1);
+    bJoinSwap = (bJoinSwaps && !bFull && !bEscalated && !bLeavePass);
     if (D0 > 1)     Limit = 100000.0;         // size problem: any fixing move will do
     else if (bFull) Limit = GapNow - 0.05;    // match start: any real improvement
     else            Limit = GapNow * 0.75;    // mid-match: must cut the gap by 25%+
@@ -3510,6 +3770,7 @@ function bool FindBestAction(float GapNow, bool bFull, out int BestA, out int Be
     for (i = 0; i < GCtrl.Length; i++)
     {
         if (!Movable(i, bOpen)) continue;
+        if (bJoinerPass && !IsNewPlayer(GCtrl[i])) continue;    // not someone there before the match
         GTeam[i] = 1 - GTeam[i];
         G = Gap();
         D = IAbs(N0 - N1);
@@ -3518,8 +3779,9 @@ function bool FindBestAction(float GapNow, bool bFull, out int BestA, out int Be
         if (G < Limit) AddCandidate(i, -1, G);
     }
 
-    // swaps: match start / warmup (immediate) or escalated (deferred, both must be dead)
-    if ((bFull || bEscalated) && D0 <= 1)
+    // swaps: match start / warmup (immediate), escalated, after a leave, or
+    // a joiner with anyone (bJoinSwap); mid-match they wait for SwapMode
+    if ((bFull || bEscalated || bLeavePass || bJoinSwap) && D0 <= 1)
     {
         for (i = 0; i < GCtrl.Length; i++)
         {
@@ -3527,6 +3789,7 @@ function bool FindBestAction(float GapNow, bool bFull, out int BestA, out int Be
             for (j = 0; j < GCtrl.Length; j++)
             {
                 if (GTeam[j] != 1 || !Movable(j, true)) continue;
+                if (bJoinSwap && !IsNewPlayer(GCtrl[i]) && !IsNewPlayer(GCtrl[j])) continue;
                 GTeam[i] = 1;  GTeam[j] = 0;
                 G = Gap();
                 GTeam[i] = 0;  GTeam[j] = 1;
@@ -3740,6 +4003,7 @@ function QueueMove(int Idx, int NewTeam)
     PendPartnerTold[n]  = Level.TimeSeconds;
     PendQuiet[n]        = 0;
     PendShowAt[n]       = 0.0;
+    PendNote[n]         = PassNote();
     // At once (MoveMode 1), or possible right now (dead, not spawned yet, or
     // teams 2+ apart): it happens on the next tick and "moved" is announced
     // then. Announcing it as queued first only added a line. Not when it has
@@ -3755,15 +4019,17 @@ function QueueMove(int Idx, int NewTeam)
     // few seconds (ShowQueuedIfDue).
     PendShowAt[n] = Level.TimeSeconds + QueuedNoticeDelay;
     Log("[TeamBalance] queued: " $ class'TeamBalanceMsg_V3.TeamBalanceMessage'.static.GetString(
-        MSG_QUEUED + NewTeam, GCtrl[Idx].PlayerReplicationInfo, None));
+        MSG_QUEUED + NewTeam, GCtrl[Idx].PlayerReplicationInfo, None) $ NoteTail(PendNote[n]));
     if (bNotifyMoved && PlayerController(GCtrl[Idx]) != None)
-        TellMsg(PlayerController(GCtrl[Idx]), MSG_YOUQUEUED + NewTeam, GCtrl[Idx].PlayerReplicationInfo, None, "", "");
+        TellMsg(PlayerController(GCtrl[Idx]), MSG_YOUQUEUED + NewTeam, GCtrl[Idx].PlayerReplicationInfo, None, "",
+            NoteLine(PendNote[n]));
 }
 
 // Two players, one per team. Executed when SwapMode allows (ReadyToSwitch).
 function QueueSwap(int A, int B)
 {
     local int n;
+    local string Why;
 
     n = PendCtrl.Length;
     PendCtrl[n]         = GCtrl[A];
@@ -3777,6 +4043,7 @@ function QueueSwap(int A, int B)
     PendPartnerTold[n]  = Level.TimeSeconds;
     PendQuiet[n]        = 0;
     PendShowAt[n]       = 0.0;
+    PendNote[n]         = PassNote();
     // At once (SwapMode 2), or possible right now under SwapMode (e.g. one of
     // them has just joined and not spawned yet): it happens on the next tick
     // and "swapped" is announced then. Not when it has to wait behind an
@@ -3788,14 +4055,98 @@ function QueueSwap(int A, int B)
     }
     PendShowAt[n] = Level.TimeSeconds + QueuedNoticeDelay;    // see QueueMove
     Log("[TeamBalance] queued: " $ class'TeamBalanceMsg_V3.TeamBalanceMessage'.static.GetString(
-        MSG_SWAPQUEUED, GCtrl[A].PlayerReplicationInfo, GCtrl[B].PlayerReplicationInfo));
+        MSG_SWAPQUEUED, GCtrl[A].PlayerReplicationInfo, GCtrl[B].PlayerReplicationInfo) $ NoteTail(PendNote[n]));
     if (bNotifyMoved)
     {
+        // "You will swap to Blue with Alex", and under it why: "A player
+        // left. The swap boosts Red."
+        Why = "The swap boosts " $ TeamName(BoostedTeam(GCtrl[A], 1 - GTeam[A], GCtrl[B])) $ ".";
+        if (PendNote[n] != "")
+            Why = PendNote[n] $ " " $ Why;
         TellMsg(PlayerController(GCtrl[A]), MSG_YOUSWAP + 1 - GTeam[A],
-            GCtrl[A].PlayerReplicationInfo, GCtrl[B].PlayerReplicationInfo, "", "");
+            GCtrl[A].PlayerReplicationInfo, GCtrl[B].PlayerReplicationInfo, "", Chr(10) $ Why);
         TellMsg(PlayerController(GCtrl[B]), MSG_YOUSWAP + 1 - GTeam[B],
-            GCtrl[B].PlayerReplicationInfo, GCtrl[A].PlayerReplicationInfo, "", "");
+            GCtrl[B].PlayerReplicationInfo, GCtrl[A].PlayerReplicationInfo, "", Chr(10) $ Why);
     }
+}
+
+// The reason this pass gives its switches (PendNote): "A player left." (or
+// "2 players left.") in a leave pass, else none.
+function string PassNote()
+{
+    if (!bLeavePass)
+        return "";
+    if (LeaveCount <= 1)
+        return "A player left.";
+    return LeaveCount $ " players left.";
+}
+
+// A reason as a chat line of its own under the notice ("" = none).
+static function string NoteLine(string Note)
+{
+    if (Note == "")
+        return "";
+    return Chr(10) $ Note;
+}
+
+// ...and at the end of a log line.
+static function string NoteTail(string Note)
+{
+    if (Note == "")
+        return "";
+    return " | " $ Note;
+}
+
+// The team a swap boosts: the one the stronger of the two goes to. A goes
+// to TeamA, B to the other team. Needs the roster (BuildRoster).
+function int BoostedTeam(Controller A, int TeamA, Controller B)
+{
+    if (RosterScore(B) > RosterScore(A))
+        return 1 - TeamA;
+    return TeamA;
+}
+
+function float RosterScore(Controller C)
+{
+    local int i;
+
+    i = RosterIndexOf(C);
+    if (i < 0)
+        return 0.0;
+    return GScore[i];
+}
+
+// A swap's chat line, with the team it boosts and the stronger player first:
+// "Sam will swap with Alex to boost Red." (bDone: "swapped"), after the reason if
+// it has one ("A player left. ..."). The notice at the top keeps MsgSwapQueued
+// / MsgSwapped: TeamBalanceMsg_V3 is frozen and has no team in them. A goes
+// to TeamA, B to the other team. Needs the roster.
+function string SwapText(Controller A, int TeamA, Controller B, bool bDone, string Note)
+{
+    local int T;
+    local string S, Verb;
+
+    T = BoostedTeam(A, TeamA, B);
+    Verb = " will swap with ";
+    if (bDone)
+        Verb = " swapped with ";
+    if (T == TeamA)
+        S = A.PlayerReplicationInfo.PlayerName $ Verb $ B.PlayerReplicationInfo.PlayerName;
+    else
+        S = B.PlayerReplicationInfo.PlayerName $ Verb $ A.PlayerReplicationInfo.PlayerName;
+    S = S $ " to boost " $ TeamName(T) $ ".";
+    if (Note != "")
+        S = Note $ " " $ S;
+    return S;
+}
+
+// A move's chat line with its reason first ("A player left. Sam moved to
+// Red."); "" without one, so AnnounceMsg uses the switch's own text.
+function string MoveText(string Note, int Switch, PlayerReplicationInfo P1)
+{
+    if (Note == "")
+        return "";
+    return Note $ " " $ Sentence(class'TeamBalanceMsg_V3.TeamBalanceMessage'.static.GetString(Switch, P1, None));
 }
 
 function RemovePending(int i)
@@ -3816,6 +4167,7 @@ function RemovePending(int i)
     PendPartnerTold.Remove(i, 1);
     PendQuiet.Remove(i, 1);
     PendShowAt.Remove(i, 1);
+    PendNote.Remove(i, 1);
 }
 
 // Drops a queued move/swap and tells the player(s) they stay put, and why;
@@ -3866,9 +4218,11 @@ function ShowQueuedIfDue(int i)
         return;
     PendShowAt[i] = 0.0;
     if (PendPartnerTeam[i] >= 0)
-        AnnounceMsg(MSG_SWAPQUEUED, PendCtrl[i].PlayerReplicationInfo, PendPartner[i].PlayerReplicationInfo, "", "");
+        AnnounceMsg(MSG_SWAPQUEUED, PendCtrl[i].PlayerReplicationInfo, PendPartner[i].PlayerReplicationInfo, "", "", "",
+            SwapText(PendCtrl[i], PendTeam[i], PendPartner[i], false, PendNote[i]));
     else
-        AnnounceMsg(MSG_QUEUED + PendTeam[i], PendCtrl[i].PlayerReplicationInfo, None, "", "");
+        AnnounceMsg(MSG_QUEUED + PendTeam[i], PendCtrl[i].PlayerReplicationInfo, None, "", "", "",
+            MoveText(PendNote[i], MSG_QUEUED + PendTeam[i], PendCtrl[i].PlayerReplicationInfo));
 }
 
 // A queued player who has respawned (e.g. waiting for a swap partner to die)
@@ -4083,7 +4437,7 @@ function ProcessDeferred()
     local float GapBefore, GapAfter;
     local bool bGo, bPair, bOk;
     local Controller C, P;
-    local string MovedText;
+    local string MovedText, Why;
 
     if (PendCtrl.Length > 0)
     {
@@ -4203,13 +4557,21 @@ function ProcessDeferred()
             LastActionTime = Level.TimeSeconds;
             if (bPair) MatchSwaps++;
             else       MatchMoves++;
-            // During the match: the short team line, on a chat line of its own
+            // During the match: the short team line, on a chat line of its own.
+            // The reason ("A player left.") only if the "will switch" line
+            // hasn't said it already.
+            Why = PendNote[i];
+            if (PendQuiet[i] == 0 && PendShowAt[i] <= 0.0)
+                Why = "";
             if (bPair)
-                AnnounceMsg(MSG_SWAPPED, C.PlayerReplicationInfo, P.PlayerReplicationInfo, "", ShortDetails(), TeamSummary(true));
+                AnnounceMsg(MSG_SWAPPED, C.PlayerReplicationInfo, P.PlayerReplicationInfo, "", ShortDetails(), TeamSummary(true),
+                    SwapText(C, PendTeam[i], P, true, Why));
             else if (IsNewPlayer(C))
-                AnnounceMsg(MSG_NEWPLAYER + PendTeam[i], C.PlayerReplicationInfo, None, "", ShortDetails(), TeamSummary(true));
+                AnnounceMsg(MSG_NEWPLAYER + PendTeam[i], C.PlayerReplicationInfo, None, "", ShortDetails(), TeamSummary(true),
+                    MoveText(Why, MSG_NEWPLAYER + PendTeam[i], C.PlayerReplicationInfo));
             else
-                AnnounceMsg(MSG_MOVED + PendTeam[i], C.PlayerReplicationInfo, None, "", ShortDetails(), TeamSummary(true));
+                AnnounceMsg(MSG_MOVED + PendTeam[i], C.PlayerReplicationInfo, None, "", ShortDetails(), TeamSummary(true),
+                    MoveText(Why, MSG_MOVED + PendTeam[i], C.PlayerReplicationInfo));
             RemovePending(i);
         }
         else
@@ -4443,16 +4805,19 @@ function RunBalance(bool bMatchStart, PlayerController Asker, optional bool bPre
     if ((bMatchStart && !bDisplayShown) || bPreStart) Limit = TargetPts;
     else                                              Limit = TolPts;
 
-    // Big gap mid-match: relax the joiner-only rule and allow deferred swaps.
-    bEscalated = (!bFull && EscalationFactor > 0.0 && GapNow > TolPts * EscalationFactor);
+    // Big gap mid-match: relax the joiner-only rule and allow deferred swaps
+    // (not in a joiner pass: mid-match balancing is off).
+    bEscalated = (!bFull && !bJoinerPass && EscalationFactor > 0.0 && GapNow > TolPts * EscalationFactor);
 
     if (IAbs(N0 - N1) <= 1 && GapNow <= Limit && !bPreStart)
     {
         if (Asker != None)
             AnnounceCheck(Asker, Sentence(class'TeamBalanceMsg_V3.TeamBalanceMessage'.static.GetString(MSG_EVEN, None, None)),
-                Chr(10) $ TeamSummary());    // MsgEven: "Teams are within tolerance."
+                Chr(10) $ TeamSummary() $ SizeNote());    // MsgEven: "Teams are within tolerance."
         else if (bMatchStart)
-            AnnounceMsg(MSG_EVEN, None, None, "", TeamSummary());
+            AnnounceMsg(MSG_EVEN, None, None, "", TeamSummary() $ SizeNote());
+        else if (bLeavePass)
+            Log("[TeamBalance] checked after " $ LeaveCount $ PlayerWord(LeaveCount) $ " left, within tolerance - " $ TeamSummary());
         else
             LogCheck("[TeamBalance] checked, within tolerance - " $ TeamSummary());
         return;
@@ -4541,7 +4906,7 @@ function RunBalance(bool bMatchStart, PlayerController Asker, optional bool bPre
         nNow += nMixed;
         MatchSwaps += nMixed;
         if (nMixed > 0)
-            MixNote = Chr(10) $ "Teams mixed up after the last map. Gap stays within " $ Fmt1(TargetPts) $ ".";
+            MixNote = Chr(10) $ "Teams shuffled after the last map. Gap stays within " $ Fmt1(TargetPts) $ ".";
     }
 
     if (nNow > 0 || nQueued > 0)
@@ -4558,11 +4923,11 @@ function RunBalance(bool bMatchStart, PlayerController Asker, optional bool bPre
         // Queued ones are announced by name if they are still waiting a few
         // seconds later (ShowQueuedIfDue), and again when they happen.
         if (nNow == 1 && FirstB != None)
-            AnnounceMsg(MSG_SWAPPED, FirstA.PlayerReplicationInfo, FirstB.PlayerReplicationInfo, "", TeamSummary() $ MixNote);
+            AnnounceMsg(MSG_SWAPPED, FirstA.PlayerReplicationInfo, FirstB.PlayerReplicationInfo, "", TeamSummary() $ SizeNote() $ MixNote);
         else if (nNow == 1)
-            AnnounceMsg(MSG_MOVED + FirstTeam, FirstA.PlayerReplicationInfo, None, "", TeamSummary() $ MixNote);
+            AnnounceMsg(MSG_MOVED + FirstTeam, FirstA.PlayerReplicationInfo, None, "", TeamSummary() $ SizeNote() $ MixNote);
         else if (nNow > 1)
-            AnnounceMsg(MSG_BALANCED, None, None, "", TeamSummary() $ Chr(10) $ MovedText $ "." $ MixNote);    // the moves on the next line
+            AnnounceMsg(MSG_BALANCED, None, None, "", TeamSummary() $ SizeNote() $ Chr(10) $ MovedText $ "." $ MixNote);    // the moves on the next line
     }
     else if (bPreStart)
         return;    // even and nothing to mix: the match-start pass says so
@@ -4578,9 +4943,9 @@ function RunBalance(bool bMatchStart, PlayerController Asker, optional bool bPre
         // the top are the frozen client package's), mid-match only the log.
         // Over the target (no team display) but within the tolerance: even.
         if (bMatchStart && IAbs(N0 - N1) <= 1 && GapNow <= TolPts)
-            AnnounceMsg(MSG_EVEN, None, None, "", TeamSummary());
+            AnnounceMsg(MSG_EVEN, None, None, "", TeamSummary() $ SizeNote());
         else if (bMatchStart)
-            Announce("Teams are not within tolerance: no move would close the gap.", Chr(10) $ TeamSummary());
+            Announce("Teams are not within tolerance: no move would close the gap.", Chr(10) $ TeamSummary() $ SizeNote());
         Note = "[TeamBalance] gap " $ Fmt1(GapNow) $ " over limit " $ Fmt1(Limit)
             $ " but no move found: " $ N0 $ "v" $ N1
             $ ", movable=" $ CountMovable(bFull || bEscalated || IAbs(N0 - N1) > 1);
@@ -4589,6 +4954,10 @@ function RunBalance(bool bMatchStart, PlayerController Asker, optional bool bPre
             Note = Note $ " (warmup/match start)";
         else if (bEscalated)
             Note = Note $ " (escalated)";
+        else if (bLeavePass)
+            Note = Note $ " (after " $ LeaveCount $ PlayerWord(LeaveCount) $ " left)";
+        else if (bJoinerPass)
+            Note = Note $ " (a player joined; swaps with them only)";
         else if (EscalationFactor > 0.0)
             Note = Note $ ", escalates at gap " $ Fmt1(TolPts * EscalationFactor);
         LogCheck(Note);
@@ -4607,16 +4976,16 @@ function LogCheck(string S)
 
 // During the match, under a move or swap: short enough to read at a glance.
 // "Red 31.3 (4) | Blue 37.1 (3) | Gap 5.9 | Tolerance 4.0", with the team
-// sizes, since the gap compares averages (below MinPlayersToShowRatings:
-// "Players: Red 2 v Blue 1 | Gap 5.9 | Tolerance 4.0").
+// sizes (below MinPlayersToShowRatings: "Players: Red 2 v Blue 1 | Gap 5.9 |
+// Tolerance 4.0"), and with uneven sizes SizeNote's line under it.
 // Starts with a line break, so SendNotice puts it on a chat line of its own.
 function string ShortDetails()
 {
-    return Chr(10) $ ShortSummary();
+    return Chr(10) $ ShortSummary() $ SizeNote();
 }
 
 // The same line on its own (!teams, !rankall). bAverages: show the averages
-// even below MinPlayersToShowRatings (admins).
+// even below MinPlayersToShowRatings (admins). The gap: SignedGap.
 function string ShortSummary(optional bool bAverages)
 {
     local float A0, A1;
@@ -4628,8 +4997,8 @@ function string ShortSummary(optional bool bAverages)
     if (N1 > 0) A1 = Sum1 / N1;
     if (bAverages || N0 + N1 >= MinPlayersToShowRatings)
         return "Red " $ Fmt1(A0) $ " (" $ N0 $ ") | Blue " $ Fmt1(A1) $ " (" $ N1 $ ") | Gap "
-             $ Fmt1(Abs(A0 - A1)) $ " | Tolerance " $ Fmt1(TolPts);
-    return PlayerCount() $ " | Gap " $ Fmt1(Abs(A0 - A1)) $ " | Tolerance " $ Fmt1(TolPts);
+             $ Fmt1(Abs(SignedGap(Sum0, N0, Sum1, N1))) $ " | Tolerance " $ Fmt1(TolPts);
+    return PlayerCount() $ " | Gap " $ Fmt1(Abs(SignedGap(Sum0, N0, Sum1, N1))) $ " | Tolerance " $ Fmt1(TolPts);
 }
 
 // "Players: Red 1 v Blue 0 (bots not counted)" - the sizes balancing works
@@ -4645,6 +5014,7 @@ function string PlayersNote()
 }
 
 // bAverages: show the team averages even below MinPlayersToShowRatings (admins).
+// One line (also for the log); in chat, SizeNote's line goes under it.
 function string TeamSummary(optional bool bAverages)
 {
     local float A0, A1;
@@ -4655,10 +5025,10 @@ function string TeamSummary(optional bool bAverages)
 
     if (bAverages || N0 + N1 >= MinPlayersToShowRatings)
         return "Red (" $ N0 $ ") avg " $ Fmt1(A0) $ " | Blue (" $ N1 $ ") avg " $ Fmt1(A1)
-             $ " | Gap " $ Fmt1(Abs(A0 - A1)) $ " | Tolerance " $ Fmt1(TolPts);
+             $ " | Gap " $ Fmt1(Abs(SignedGap(Sum0, N0, Sum1, N1))) $ " | Tolerance " $ Fmt1(TolPts);
     if (N0 == 0 || N1 == 0)    // nothing to compare: no gap
         return PlayerCount();
-    return PlayerCount() $ " | Gap " $ Fmt1(Abs(A0 - A1)) $ " | Tolerance " $ Fmt1(TolPts);
+    return PlayerCount() $ " | Gap " $ Fmt1(Abs(SignedGap(Sum0, N0, Sum1, N1))) $ " | Tolerance " $ Fmt1(TolPts);
 }
 
 //=============================================================================
@@ -4960,9 +5330,9 @@ function ShowTeams(PlayerController PC)
     BuildRoster();
     S = ShortSummary(IsAdmin(PC));
     if (BalancingActive())
-        Tell(PC, S);
+        Tell(PC, S, SizeNote());
     else
-        Tell(PC, S, Chr(10) $ "Balancing is off (" $ InactiveReason() $ ").");
+        Tell(PC, S, SizeNote() $ Chr(10) $ "Balancing is off (" $ InactiveReason() $ ").");
 }
 
 // !rank: the player's own score, as balancing uses it, and their place among
@@ -5098,7 +5468,7 @@ function ShowRankAll(PlayerController PC)
         Tell(PC, "#" $ (j + 1) $ "  " $ Fmt1(GScore[i]) $ "  " $ GCtrl[i].PlayerReplicationInfo.PlayerName
             $ " (" $ TeamName(GTeam[i]) $ ")" $ Note);
     }
-    Tell(PC, ShortSummary(IsAdmin(PC)));    // averages for players only with enough of them
+    Tell(PC, ShortSummary(IsAdmin(PC)), SizeNote());    // averages for players only with enough of them
 }
 
 // Turns automatic balancing on/off for admins. Saved, so it survives map changes.
@@ -5434,20 +5804,28 @@ function UpdateChatLinks()
 // Public message with a TeamBalanceMessage switch (-1 = text only).
 // Msg may be left empty; it is then the switch's text. LogDetails, if given,
 // replaces Details in the server log (e.g. the full team line instead of the
-// short one players see).
+// short one players see). ChatMsg, if given, is the chat line instead of Msg
+// ("Sam will swap with Alex to boost Red."); the log keeps Msg first (the
+// analysis scripts read it) and adds ChatMsg at the end.
 function AnnounceMsg(int Switch, PlayerReplicationInfo P1, PlayerReplicationInfo P2, string Msg, string Details,
-                     optional string LogDetails)
+                     optional string LogDetails, optional string ChatMsg)
 {
     local Controller C;
 
     if (Switch >= 0 && Msg == "")
         Msg = class'TeamBalanceMsg_V3.TeamBalanceMessage'.static.GetString(Switch, P1, P2);
+    if (ChatMsg == "")
+        ChatMsg = Msg;
     if (bAnnounce)
         for (C = Level.ControllerList; C != None; C = C.NextController)
             if (PlayerController(C) != None && !GetsOwnNotice(PlayerController(C), Switch, P1, P2))
-                SendNotice(PlayerController(C), Switch, P1, P2, Msg, Details, false);
+                SendNotice(PlayerController(C), Switch, P1, P2, ChatMsg, Details, false);
     if (LogDetails == "")
         LogDetails = OneLine(Details);
+    if (ChatMsg != Msg && LogDetails != "")
+        LogDetails = LogDetails $ " | " $ NoColors(ChatMsg);
+    else if (ChatMsg != Msg)
+        LogDetails = NoColors(ChatMsg);
     if (LogDetails != "")
         Log("[TeamBalance] " $ NoColors(Msg) $ " | " $ LogDetails);
     else
@@ -5612,9 +5990,13 @@ static function FillPlayInfo(PlayInfo PlayInfo)
     PlayInfo.AddSetting(GS, "TargetWinChance",           "Win chance: aim for this after balancing (%)", 0, 29, "Text", "9;50.0:99.0");
     PlayInfo.AddSetting(GS, "Tolerance",                 "Score points: tolerance (team gap before acting)", 0, 30, "Text", "8;0.0:1000.0");
     PlayInfo.AddSetting(GS, "TargetGap",                 "Score points: target gap after balancing",   0, 35, "Text", "8;0.0:1000.0");
+    PlayInfo.AddSetting(GS, "bUnevenTotals",             "Uneven teams: compare team totals (off = averages)", 0, 37, "Check");
     PlayInfo.AddSetting(GS, "EscalationFactor",          "Big-gap escalation (x tolerance, 0 = off)",  0, 40, "Text", "5;0.0:20.0");
-    PlayInfo.AddSetting(GS, "MoveCooldown",              "Seconds between automatic checks",           0, 45, "Text", "4;0:600");
+    PlayInfo.AddSetting(GS, "MoveCooldown",              "Cooldown: seconds after a switch before the next", 0, 45, "Text", "4;0:600");
     PlayInfo.AddSetting(GS, "bMidMatchBalance",          "Mid-match: balance by skill (off = only fix teams 2+ players apart)", 0, 47, "Check");
+    PlayInfo.AddSetting(GS, "bJoinSwaps",                "Mid-match: swap a player who joins with one on the other team if needed", 0, 48, "Check");
+    PlayInfo.AddSetting(GS, "bLeaveRebalance",           "Mid-match: after a player leaves, move or swap a player if needed", 0, 49, "Check");
+    PlayInfo.AddSetting(GS, "LeaveWaitSeconds",          "Mid-match: seconds to wait after a player leaves", 0, 49, "Text", "3;0:300");
     PlayInfo.AddSetting(GS, "JoinGraceSeconds",          "Mid-match: only players newer than this (s) can be moved", 0, 50, "Text", "4;0:3600");
     PlayInfo.AddSetting(GS, "MaxMovesPerPlayer",         "Max moves per player per map",               0, 55, "Text", "3;0:10");
     PlayInfo.AddSetting(GS, "EndGuardSeconds",           "No moves in the last N seconds",             0, 60, "Text", "4;0:3600");
@@ -5705,16 +6087,20 @@ static event string GetDescriptionText(string PropName)
         case "ToleranceWinChance":        return "With the tolerance set as win chance: teams are only rebalanced when the stronger team's chance of winning is above this, in percent (60 = 60/40). A chance from all stats logs, an average over many matches. At the default weights, 60% is a gap of about 4 points.";
         case "TargetWinChance":           return "With the tolerance set as win chance: when rebalancing, keep going until the stronger team's chance is at or below this, in percent (55 = 55/45, about 2 points at the default weights). Never above the tolerance.";
         case "Tolerance":                 return "With the tolerance set as score points: teams are only rebalanced if their average score per player differs by more than this. With the default weights, a gap of 4 means the stronger team wins about 60% of matches.";
-        case "TargetGap":                 return "With the tolerance set as score points: when rebalancing, keep going until the average gap is at or below this. With the default weights, 2 means about 55/45.";
+        case "TargetGap":                 return "With the tolerance set as score points: when rebalancing, keep going until the gap is at or below this. With the default weights, 2 means about 55/45.";
         case "MinPlayersForBalance":      return "Balancing runs only with at least this many human players (bots and spectators not counted).";
         case "MinPlayersToShowRatings":   return "Below this many players, chat announcements show only the gap, not team averages.";
         case "bBalanceOnMatchStart":      return "Run a full balance pass before the match starts (nobody has spawned yet, so switches are instant): when the teams show (TeamDisplaySeconds), else 2 seconds before the start. Again when it goes live, for players who arrived in between.";
-        case "bMidMatchBalance":          return "During the match, rebalance when the skill gap is over the tolerance (new players, and anyone when it escalates). Off (default): during the match, teams are only changed when their sizes are 2 or more players apart (e.g. 5 v 3), and then the move that leaves the smallest gap is picked. A difference of one player is left alone. Balancing before the match is the same either way. Players' !balance then says it is off; admins can still use it.";
+        case "bMidMatchBalance":          return "During the match, rebalance when the skill gap is over the tolerance (new players, and anyone when it escalates). Off (default): during the match, teams are only changed when their sizes are 2 or more players apart (e.g. 5 v 3), and then the move that leaves the smallest gap is picked, and (bJoinSwaps) when a player who joins pushes the gap over the tolerance, and (bLeaveRebalance) when the gap is over it a while after a player leaves. Balancing before the match is the same either way. Players' !balance then says it is off; admins can still use it.";
+        case "bJoinSwaps":                return "During the match, when a player who joined (within JoinGraceSeconds) pushes the gap over the tolerance, swap them with the one player on the other team that leaves the smallest gap, usually a weaker one. That player switches as SWAP timing says, never while carrying the flag, and at most MaxMovesPerPlayer times a map. Works with mid-match balancing off too; nobody else is moved. With team totals (bUnevenTotals) a joiner tips the gap whichever team they join, so moving only the joiner could not fix it. Default on.";
+        case "bLeaveRebalance":           return "During the match, a while after a player leaves or goes to spectate (LeaveWaitSeconds), check the teams: if the gap is over the tolerance, move or swap whoever leaves the smallest gap (players not moved yet first). One switch per player who left, each after the cooldown, until the gap is within the tolerance. They switch as MOVE and SWAP timing say, never while carrying the flag, at most MaxMovesPerPlayer times a map, and not near the end. Works with mid-match balancing off too. Chat says why: \"A player left. Sam will swap with Alex to boost Red.\" Default on.";
+        case "LeaveWaitSeconds":          return "How long after a player leaves the teams are checked (bLeaveRebalance), counted from the last leave. Meanwhile the player may reconnect or someone may take the free place; a player who joins is then handled as a joiner (bJoinSwaps), and takes the place of one who left (one switch fewer). Default 30.";
+        case "bUnevenTotals":             return "When the teams have different sizes (5 v 4), compare team totals instead of averages: the extra player counts with their own rating, so the bigger team needs the lower average and gets the weaker players. With even sizes the gap is the same either way. Chat then adds a line such as \"Red has +1 player, Blue's average boosted.\" In two servers' logs 2025-26, a team with one player more won 79% of the matches whose averages were within the tolerance. Default on; off = averages, as before 1.2.0.";
         case "TeamDisplayPerPlayer":      return "How long the teams show before the match: 15 seconds plus this many per player (default 5: 8 players 55 seconds), more for players who arrive meanwhile, never more than TeamDisplaySeconds. While balancing is off: 10 seconds.";
         case "TeamDisplayJoinSeconds":    return "Each player who arrives while the teams show adds this many seconds, so they can see the teams and ask to switch. Never past TeamDisplaySeconds from when the teams first showed. 0 = none.";
-        case "TeamDisplaySeconds":        return "Before each match, hold the countdown and show every player the teams, Red on the left and Blue on the right, then count down 3, 2, 1. This is the longest they show (default and most: 180); how long depends on the number of players (TeamDisplayPerPlayer) and arrivals (TeamDisplayJoinSeconds). Balancing and mixing happen when the teams show, so these are the teams that play; players who arrive meanwhile are balanced in at once. Players click Ready (left-click); when everyone has, the countdown starts early (after at least 3 seconds). Shown with at least Min human players, not with UTComp's warmup on. With balancing off it still shows, says \"Team Balancing is OFF.\", and nobody is moved or can ask to switch. Clients download a small package (TeamBalanceTeams_V1). 0 = off. Turning it on from 0 applies from the next map.";
+        case "TeamDisplaySeconds":        return "Before each match, hold the countdown and show every player the teams, Red on the left and Blue on the right, then count down 3, 2, 1. This is the longest they show (default and most: 180); how long depends on the number of players (TeamDisplayPerPlayer) and arrivals (TeamDisplayJoinSeconds). Balancing and mixing happen when the teams show, so these are the teams that play; players who arrive meanwhile are balanced in at once. Players click Ready (left-click); when everyone has, the countdown starts early (after at least 3 seconds). Shown with at least Min human players, not with UTComp's warmup on. With balancing off it still shows, says \"Team Balancing is OFF.\", and nobody is moved or can ask to switch. Clients download a small package (TeamBalanceTeams_V2). 0 = off. Turning it on from 0 applies from the next map.";
         case "bSwitchRequests":           return "While the teams show before the match, a right-click (each player's AltFire key, shown on the display) asks to switch teams (again: cancel). Everyone who asked is switched if their switches together keep the teams even: sizes at most 1 apart and the gap within the target. Moves, swaps and 2-for-1 all work this way. Each player sees on the display whether a switch is possible for them, and the players of the other team who would make it work are told when someone asks. A right-click does nothing when no switch could go through, and a request that no longer can is cancelled. One switch per player per map; clicks count at most every 2 seconds.";
-        case "MoveCooldown":              return "Minimum seconds between automatic balancing passes.";
+        case "MoveCooldown":              return "After the balancer moves or swaps a player, it waits this many seconds before it switches anyone else (team sizes 2 or more apart are fixed at once all the same). The checks after a player joins or leaves wait for it too: a leave check comes after LeaveWaitSeconds or this, whichever ends later. Default 15 (60 before 1.1.2: a server that saved 60 keeps it until changed here).";
         case "JoinGraceSeconds":          return "During a match, only players who joined within this many seconds can be moved. Everyone is movable at match start and during warmup.";
         case "MaxMovesPerPlayer":         return "A player is moved at most this many times during a match. Moves before the match starts don't count (players moved then are still picked last).";
         case "EndGuardSeconds":           return "No automatic moves in the last N seconds of a timed match (and none in overtime).";
@@ -5776,7 +6162,7 @@ static event string GetDescriptionText(string PropName)
 
 defaultproperties
 {
-    FriendlyName="Team Balance (Rating) v1.1.2"   // keep the version in step with const Version
+    FriendlyName="Team Balance (Rating) v1.2.0"   // keep the version in step with const Version
     Description="Balances CTF teams using OpenSkill/Elo ratings from the community stats bot. Server-side only."
     GroupName="TeamBalance"
 
@@ -5830,6 +6216,10 @@ defaultproperties
     SpreadMargin=1.0
     bLogSpectatorJoins=True
     bMidMatchBalance=False
+    bJoinSwaps=True
+    bLeaveRebalance=True
+    LeaveWaitSeconds=30
+    bUnevenTotals=True
     TeamDisplaySeconds=180
     TeamDisplayPerPlayer=5
     TeamDisplayJoinSeconds=10
