@@ -10,7 +10,9 @@
 // from the chain's own Accept, once from BroadcastText being passed down), so
 // the same message in the same tick is handled only once.
 // It also holds back the game's own "X is now on Blue." line while the
-// mutator switches X (AcceptBroadcastLocalized).
+// mutator switches X, and through that line lets the mutator refuse an
+// unfair switch a player makes themselves (AcceptBroadcastLocalized), and
+// the game's "X became a spectator." for a player moved there for idling.
 //=============================================================================
 class TeamBalanceBH extends BroadcastHandler;
 
@@ -39,14 +41,32 @@ function bool AcceptBroadcastText(PlayerController Receiver, PlayerReplicationIn
     return Super.AcceptBroadcastText(Receiver, SenderPRI, Msg, Type);
 }
 
-// The game's own "X is now on Blue." chat line (GameMessage switch 3) for a
-// player the mutator is switching right now: the mutator announces the move
-// itself, so players saw it twice.
+// The game's own "X is now on Blue." chat line (GameMessage switch 3), sent
+// by its ChangeTeam once the player is on the new team and before it kills
+// their pawn for the switch. Held back for a player the mutator is switching
+// right now when it announces the move itself (bAnnounce), so players don't
+// see it twice; never judged as an own switch. For anyone else it is the
+// first sign of a switch they made themselves: the mutator may refuse it and
+// put them back (RefuseSwitch, at the first receiver), and then the line is
+// held back from everyone.
 function bool AcceptBroadcastLocalized(PlayerController Receiver, Actor Sender, class<LocalMessage> Message,
     optional int Switch, optional PlayerReplicationInfo RelatedPRI_1, optional PlayerReplicationInfo RelatedPRI_2,
     optional Object Obj)
 {
-    if (Mut != None && Mut.MovingPRI != None && Switch == 3 && RelatedPRI_1 == Mut.MovingPRI
+    if (Mut != None && Switch == 3 && RelatedPRI_1 != None && TeamInfo(Obj) != None
+        && ClassIsChildOf(Message, class'GameMessage'))
+    {
+        if (RelatedPRI_1 == Mut.MovingPRI)
+        {
+            if (Mut.bAnnounce)
+                return false;
+        }
+        else if (RelatedPRI_1.Team != Obj || Mut.RefuseSwitch(RelatedPRI_1, TeamInfo(Obj)))
+            return false;
+    }
+    // The game's "X became a spectator." (switch 14) for a player the mutator
+    // moves there for idling: its own line says why (MoveIdle).
+    if (Mut != None && Switch == 14 && RelatedPRI_1 != None && RelatedPRI_1 == Mut.IdlePRI
         && ClassIsChildOf(Message, class'GameMessage'))
         return false;
     return Super.AcceptBroadcastLocalized(Receiver, Sender, Message, Switch, RelatedPRI_1, RelatedPRI_2, Obj);

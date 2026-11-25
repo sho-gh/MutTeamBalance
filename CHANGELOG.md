@@ -5,6 +5,31 @@ License, version 3 or later, with an additional permission for combining it
 with Unreal Tournament 2004 (see NOTICE). Versions up to 1.1.1 were released
 into the public domain (The Unlicense) and stay so.
 
+## 1.3.0 (2026-11-22)
+
+- Ratings per game type: Bombing Run and Team Arena Master can have their
+  own ratings files and live addresses (`TeamBalanceRatings_BR.ini`,
+  `_TAM.ini`, `LiveRatingsURL_BR`, `LiveRatingsURL_TAM`), used once a game
+  type has 20 players with more than a few games.
+- Name protection (`bNameProtection`, `LiveNamesURL`): a player who uses a
+  registered player's name with another CD key is renamed and told why.
+- A player's own switch that makes the teams unfair is refused
+  (`bRefuseUnfairSwitches`).
+- Idle players go to spectators (`IdleSeconds`, 60).
+- `bNoMidMatchChanges`: no team changes at all once the match runs.
+- An admin's `!balance` always runs a check, whatever the settings.
+- Mu and Elo count equally: `EloWeight` 0.10 by default (was 0.21). Players
+  not rated yet score Mu 15 (`DefaultUnknownRating`, was 25). `Tolerance`
+  2.5 and `TargetGap` 1.25 (were 4.0 and 2.0).
+- Mixing teams works with few players; a player who arrives before the
+  match is balanced in more closely; the teams shown before the match are
+  the teams that play.
+- A player back from spectating counts as a joiner. The join and leave
+  notices show only when a switch will follow.
+- New client package `TeamBalanceTeams_V3`: the notices at the top or the
+  bottom of the screen (`NoticePlace`, `BottomNoticeY`), as each player
+  picks; it keeps the display settings players saved with V1 and V2.
+
 ## 1.2.0 (2026-11-12)
 
 - Uneven team sizes count the extra player (`bUnevenTotals`): with sizes one

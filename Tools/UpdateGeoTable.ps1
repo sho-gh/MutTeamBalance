@@ -14,6 +14,8 @@
 #   .\UpdateGeoTable.ps1 -Force            upload even to servers that have this month
 # GetPlayerRankings.ps1 runs it once a day; it only does real work when DB-IP
 # has published a new month (or a server doesn't have the current one yet).
+# Without GetPlayerRankings (e.g. the FFN stats bot makes the ratings), run it
+# from its own daily scheduled task (README, "Country table for the flags").
 #
 # The table (format version 1), read by TeamBalanceGeo.uc:
 #   Codes=ad,ae,...     two-letter codes; a range's country is an index into
@@ -38,7 +40,8 @@
 # Depends on:
 #   Same folder:  TeamBalanceTools.ps1, GetPlayerRankings.config.psd1 (Servers
 #                 list with the FTP logins; the file goes next to each
-#                 server's ratings file), called by GetPlayerRankings.ps1
+#                 server's ratings file); run by GetPlayerRankings.ps1 or
+#                 its own scheduled task
 #   Reads:        https://download.db-ip.com/free/dbip-country-lite-YYYY-MM.csv.gz
 #   Output:       in ReportFolder: the download (kept for the month),
 #                 TeamBalanceGeo.ini, and TeamBalanceGeo.ini.uploaded-<server>
@@ -54,7 +57,11 @@ param(
 
 # Shown on every log line. Raise it with every change to this script:
 # 1.0.1 = a line before each slow step; no download progress bar.
-$ScriptVersion = "1.0.1"
+# 1.0.2 = a line for each server that already has this month, and a summary
+#         of the uploads at the end.
+# 1.0.3 = the size check after an upload falls back to the folder listing
+#         when the server refuses SIZE (one answered 550).
+$ScriptVersion = "1.0.3"
 
 # Windows PowerShell 5.1 draws Invoke-WebRequest's progress bar so often that
 # it slows the download a lot; the lines below say what is going on instead.
@@ -290,17 +297,41 @@ if ($DryRun) { Write-GeoLog "dry run - nothing uploaded ($Month)"; exit 0 }
 # 5. UPLOAD (each server once per month)
 # ==========================================
 $Bytes = [System.IO.File]::ReadAllBytes($IniFile)
+$Uploaded = @(); $HadIt = @(); $Failed = @()
 foreach ($S in $Config.Servers) {
     $Marker = "$IniFile.uploaded-$($S.Name)"
-    if (-not $Force -and (Test-Path $Marker) -and ((Get-Content -Raw $Marker).Trim() -eq $Month)) { continue }
-    $Uri = $S.Server.Substring(0, $S.Server.LastIndexOf('/') + 1) + $IniName
+    if (-not $Force -and (Test-Path $Marker) -and ((Get-Content -Raw $Marker).Trim() -eq $Month)) {
+        Write-GeoLog "$($S.Label) already has $IniName ($Month), uploaded $((Get-Item $Marker).LastWriteTime.ToString('yyyy-MM-dd HH:mm'))"
+        $HadIt += $S.Name
+        continue
+    }
+    $FolderUri = $S.Server.Substring(0, $S.Server.LastIndexOf('/') + 1)
+    $Uri = $FolderUri + $IniName
     try {
         Write-GeoLog "uploading $IniName ($([Math]::Round($Bytes.Length / 1MB, 1)) MB) to $($S.Label)..." "PROGRESS"
         Send-FtpFile -Bytes $Bytes -Uri $Uri -Target $S
-        $Size = Get-FtpFileSize -Uri $Uri -Target $S
-        if ($Size -ne $Bytes.Length) { throw "the server has $Size bytes, $($Bytes.Length) were sent" }
+        # Some FTP servers refuse SIZE (550, as one did): then the size from
+        # the folder listing; if that can't be read either, not checked
+        [long]$Size = -1
+        try { $Size = Get-FtpFileSize -Uri $Uri -Target $S }
+        catch {
+            try { $Listed = Get-FtpFileSizes -Uri $FolderUri -Target $S; if ($Listed.ContainsKey($IniName)) { $Size = $Listed[$IniName] } } catch { }
+        }
+        if ($Size -lt 0) { Write-GeoLog "$($S.Label) took the file but does not say its size - size not checked" "WARNING" }
+        elseif ($Size -ne $Bytes.Length) { throw "the server has $Size bytes, $($Bytes.Length) were sent" }
         [System.IO.File]::WriteAllText($Marker, $Month)
         Write-GeoLog "uploaded $IniName ($Month) to $($S.Label); it is read at the server's next start" "SUCCESS"
+        $Uploaded += $S.Name
     }
-    catch { Write-GeoLog "upload to $($S.Label) failed: $($_.Exception.Message) - trying again next run" "ERROR" }
+    catch {
+        Write-GeoLog "upload to $($S.Label) failed: $($_.Exception.Message) - trying again next run" "ERROR"
+        $Failed += $S.Name
+    }
+}
+
+# One line for all servers: uploaded now, had it already, failed
+function Format-Names ($Names) { if ($Names.Count) { $Names -join ", " } else { "none" } }
+if ($Config.Servers.Count) {
+    $Level = if ($Failed.Count) { "WARNING" } else { "SUCCESS" }
+    Write-GeoLog "$Month on the game servers: uploaded now: $(Format-Names $Uploaded); had it already: $(Format-Names $HadIt); failed: $(Format-Names $Failed)" $Level
 }

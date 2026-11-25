@@ -3,6 +3,7 @@
 TeamBalanceRatings*.ini
 TeamBalanceSightings*.ini
 TeamBalanceHistory*.ini
+TeamBalanceNames*.ini
 
 # Real settings for the ratings upload script (FTP login). The
 # .example.psd1 copy is committed instead.

@@ -1,10 +1,10 @@
-# MutTeamBalance 1.2.0
+# MutTeamBalance 1.3.0
 
 A rating-based team balancer for **Unreal Tournament 2004 Capture the Flag**:
 a server-side mutator that keeps teams even by moving players between them
 using each player's skill rating, and tells everyone what it is doing.
 
-This is the source of release 1.2.0, released on 2026-11-12. What changed
+This is the source of release 1.3.0, released on 2026-11-22. What changed
 in it and before it: [CHANGELOG.md](CHANGELOG.md). The current version and
 its documentation are on the main branch:
 https://github.com/sho-gh/MutTeamBalance

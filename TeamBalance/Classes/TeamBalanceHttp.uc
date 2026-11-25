@@ -1,10 +1,11 @@
 //=============================================================================
 // TeamBalanceHttp
 // Downloads the ratings file over plain HTTP for MutTeamBalance's live
-// ratings (LiveRatingsURL). UT2004 cannot do https. One instance per
-// download: resolve the host, send a GET, collect the answer, split it into
-// lines, parse the ratings, hand them to the mutator, then destroy itself.
-// The mutator decides whether to use them; nothing here changes the ratings.
+// ratings (LiveRatingsURL), or the names file for name protection
+// (StartNames). UT2004 cannot do https. One instance per download: resolve
+// the host, send a GET, collect the answer, split it into lines, parse the
+// ratings or names, hand them to the mutator, then destroy itself. The
+// mutator decides whether to use them; nothing here changes the ratings.
 //=============================================================================
 class TeamBalanceHttp extends TcpLink;
 
@@ -19,11 +20,27 @@ var bool   bStatusOk, bInBody, bChunked, bDone;
 var int    ContentLength;    // from the answer's header, -1 if not given
 var int    BodyBytes;        // body bytes split into lines so far
 
-// Parsed body: the same lines as TeamBalanceRatings.ini
+// Parsed body: the same lines as TeamBalanceRatings.ini, or as
+// TeamBalanceNames.ini (bNames: names still escaped)
+var bool          bNames;
 var int           FormatVersion, ExpectedCount, BadLines;
 var string        GeneratedAt;
 var array<string> Guids;
 var array<float>  Elos, Mus, Sigmas, Ratings;
+var array<string> OwnerNames, OwnerGuids;
+
+// The names file instead of a ratings file (Mut.LiveNamesDone when done).
+function bool StartNames(MutTeamBalance M, string URL)
+{
+    bNames = true;
+    return Start(M, URL);
+}
+
+// Entries parsed so far (ratings or names).
+function int Entries()
+{
+    return Guids.Length + OwnerGuids.Length;
+}
 
 // URL must be http://host[:port]/path. False if it isn't.
 function bool Start(MutTeamBalance M, string URL)
@@ -117,7 +134,7 @@ event ReceivedText(string Text)
     // server announced, or all entries the file itself announced.
     if (bInBody && ContentLength >= 0 && BodyBytes + Len(Pending) >= ContentLength)
         Done();
-    else if (bInBody && ExpectedCount > 0 && Guids.Length >= ExpectedCount)
+    else if (bInBody && ExpectedCount > 0 && Entries() >= ExpectedCount)
         Done();
 }
 
@@ -152,7 +169,7 @@ function Done()
 // with fewer entries than its ExpectedCount); otherwise give up.
 event Timer()
 {
-    if (bStatusOk && bInBody && Guids.Length > 0)
+    if (bStatusOk && bInBody && Entries() > 0)
         Done();
     else
         Finish("no complete answer within " $ int(TimeoutSeconds) $ " seconds");
@@ -204,11 +221,18 @@ function ParseBodyLine(string L)
         Sigmas[n]  = float(Field(L, ",Sigma="));
         Ratings[n] = float(Field(L, ",Rating="));
     }
+    else if (Left(L, 10) ~= "NameOwner=")
+    {
+        n = OwnerGuids.Length;
+        OwnerNames[n] = Field(L, "(PlayerName=");
+        OwnerGuids[n] = Field(L, ",Guid=");
+    }
     else
         BadLines++;
 }
 
 // The value after Key in PlayerRatings=(Guid="...",Elo=...,...), quotes removed.
+// (A name in the names file has its commas and brackets escaped.)
 static function string Field(string L, string Key)
 {
     local int i, j;
@@ -236,7 +260,9 @@ function Finish(string Reason)
     SetTimer(0, false);
     if (IsConnected())
         Close();
-    if (Mut != None)
+    if (Mut != None && bNames)
+        Mut.LiveNamesDone(Self, Reason);
+    else if (Mut != None)
         Mut.LiveRatingsDone(Self, Reason);
     Destroy();
 }

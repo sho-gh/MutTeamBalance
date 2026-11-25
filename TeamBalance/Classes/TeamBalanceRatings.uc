@@ -9,24 +9,13 @@
 //   GeneratedAt=2026-10-21 10:49 UTC     (optional)
 //   ExpectedCount=321                    (optional; lets the mutator spot partly-read files)
 //   PlayerRatings=(Guid="007d...",Elo=7.96,Mu=25.0,Sigma=8.333,Rating=0.0)
+//
+// The CTF ratings, also used for any other team game. Bombing Run and Team
+// Arena Master have their own files (TeamBalanceRatings_BR, _TAM); the fields
+// are in TeamBalanceRatingsBase.
 //=============================================================================
-class TeamBalanceRatings extends Object
+class TeamBalanceRatings extends TeamBalanceRatingsBase
     config(TeamBalanceRatings);
-
-struct RatingEntry
-{
-    var string Guid;
-    var float  Elo;
-    var float  Mu;
-    var float  Sigma;
-    var float  Rating;
-};
-
-var config int    FormatVersion;
-var config string GeneratedAt;
-var config int    ExpectedCount;
-
-var config array<RatingEntry> PlayerRatings;
 
 defaultproperties
 {
