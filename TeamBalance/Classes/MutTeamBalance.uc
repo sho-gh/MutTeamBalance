@@ -1,6 +1,6 @@
 //=============================================================================
 // MutTeamBalance
-// Version: 1.3.0
+// Version: 1.3.1
 //
 // Copyright (C) 2026 Silly Hats Only (sho-gh). Licensed under the GNU General
 // Public License, version 3 or later, with an additional permission for
@@ -30,7 +30,8 @@ const PollInterval    = 0.25;  // fast tick: only watches queued moves
 const SlowInterval    = 2.0;   // full roster/balance work
 const NewPlayerSigma  = 8.333;
 const BotStartMu      = 25.0;    // with NewPlayerSigma: the stats bot's values for a player it has not rated
-const Version         = "1.3.0";
+const NoOwnerGuid     = "00000000000000000000000000000000";    // no CD key has it: a name listed for it is reserved
+const Version         = "1.3.1";
 const MsgPackage     = "TeamBalanceMsg_V3";  // must match the class'...' references below
 const NoticeTimeout   = 30.0;  // give up on a "you are now on X" spawn notice after this
 const RankOnJoinDelay = 5.0;   // bShowRankOnJoin: seconds after joining
@@ -39,7 +40,7 @@ const QueuedNoticeDelay   = 5.0;  // public "will switch" line only if still wai
 const TakeOutRespawnDelay = 0.5;  // a player taken out respawns this much later (see SwitchNow)
 const PreStartCountDown   = 2;    // the pre-start pass runs this many seconds before the match starts
 const WinChanceSlope   = 2.2;     // win-chance curve slope x score spread (stats logs: 2.16 on one server, 2.29 with a second)
-const RefMuWeight      = 0.70;    // SpreadMargin is in score points at these weights (the defaults before 1.3.0)
+const RefMuWeight      = 0.70;    // SpreadMargin is in score points at these weights (the defaults before 1.3.0, on the Elo range the stats bot has again since 0.2.18)
 const RefEloWeight     = 0.21;
 const MinSpreadPlayers = 20;      // fewer rated players: no spread, the fixed points are used
 const SettledSigma     = 7.0;     // a game type's own ratings count players under this sigma (IsSettled)
@@ -591,8 +592,8 @@ function CollectSettings()
     NoteSetting("bDisplayRatings", string(bDisplayRatings));
     NoteSetting("MultiKillsFrom", string(MultiKillsFrom));
     NoteSetting("TeamDisplayPeekSeconds", string(TeamDisplayPeekSeconds));
-    NoteSetting("MuWeight", Fmt2(MuWeight));
-    NoteSetting("EloWeight", Fmt2(EloWeight));
+    NoteSetting("MuWeight", FmtW(MuWeight));
+    NoteSetting("EloWeight", FmtW(EloWeight));
     NoteSetting("DefaultUnknownRating", Fmt2(DefaultUnknownRating));
     NoteSetting("DefaultUnknownElo", Fmt2(DefaultUnknownElo));
     NoteSetting("LiveRatingsURL", LiveRatingsURL);    // the addresses are never logged, see SettingText
@@ -773,7 +774,7 @@ function LogMatchSummary()
         $ " | at end: " $ TeamSummary(true)
         $ " | average gap " $ Avg $ ", largest gap " $ Fmt1(GapMax)
         $ " | moves " $ MatchMoves $ ", swaps " $ MatchSwaps $ ", cancelled " $ MatchCancelled
-        $ " | MuWeight=" $ Fmt2(MuWeight) $ " EloWeight=" $ Fmt2(EloWeight)
+        $ " | MuWeight=" $ FmtW(MuWeight) $ " EloWeight=" $ FmtW(EloWeight)
         $ " Tolerance=" $ Fmt2(TolPts) $ WinNote(TolPts) $ " TargetGap=" $ Fmt2(TargetPts) $ WinNote(TargetPts)
         $ " MoveMode=" $ MoveMode $ " SwapMode=" $ SwapMode $ " Active=" $ BalancingActive());
 }
@@ -1335,9 +1336,11 @@ static function bool IsGuid(string S)
 // each of their GUIDs, from the stats bot) with a GUID that isn't listed for
 // it is renamed "Player" + their player ID within a tick, and told why,
 // each time they take such a name. The game already refuses a name someone
-// online is using, so this covers names whose owner is away. Names compare by
-// their letters and digits (NameKey). The joining name is in the stats log
-// once (the game writes it before the GUID is known); the rename follows it.
+// online is using, so this covers names whose owner is away. A name listed
+// for NoOwnerGuid is reserved: nobody else keeps it, and the player is told
+// so. Names compare by their letters and digits (NameKey). The joining name
+// is in the stats log once (the game writes it before the GUID is known); the
+// rename follows it.
 // The names come from the server's TeamBalanceNames.ini, then from the
 // download at each map start (LiveNamesURL, or TeamBalanceNames.ini next to
 // LiveRatingsURL); a failed download keeps what is loaded.
@@ -1346,7 +1349,7 @@ static function bool IsGuid(string S)
 // there) into ProtKey, ProtGuid and ProtShown.
 function LoadNames(string From)
 {
-    local int i, nBad;
+    local int i, nBad, nReserved;
     local string N, G, K;
 
     ProtKey.Length   = 0;
@@ -1365,6 +1368,8 @@ function LoadNames(string From)
         ProtKey[ProtKey.Length]     = K;
         ProtGuid[ProtGuid.Length]   = G;
         ProtShown[ProtShown.Length] = N;
+        if (G == NoOwnerGuid)
+            nReserved++;
     }
     for (i = 0; i < NameSeen.Length; i++)
         NameSeen[i] = "";    // everyone is checked again against these names
@@ -1381,7 +1386,8 @@ function LoadNames(string From)
         && class'TeamBalanceNames'.default.ExpectedCount != class'TeamBalanceNames'.default.NameOwner.Length)
         Log("[TeamBalance] WARNING: names file has " $ class'TeamBalanceNames'.default.NameOwner.Length $ " of "
             $ class'TeamBalanceNames'.default.ExpectedCount $ " entries - partly read? (plain ASCII, CRLF, no BOM)");
-    Log("[TeamBalance] names: " $ ProtKey.Length $ " name/GUID pairs from " $ From
+    Log("[TeamBalance] names: " $ ProtKey.Length $ " name/GUID pairs"
+        $ Eval(nReserved > 0, " (" $ nReserved $ " reserved)", "") $ " from " $ From
         $ Eval(class'TeamBalanceNames'.default.GeneratedAt != "", ", generated " $ class'TeamBalanceNames'.default.GeneratedAt, "")
         $ Eval(nBad > 0, " (" $ nBad $ " lines ignored: a bad GUID, or under 3 letters or digits in the name)", "")
         $ Eval(bNameProtection, "", " - bNameProtection is off"));
@@ -1526,7 +1532,7 @@ function CheckName(int i)
 {
     local PlayerController PC;
     local PlayerReplicationInfo PRI;
-    local string Hash, Old;
+    local string Hash, Old, Whose;
     local int Hit;
 
     PC = NameCtrl[i];
@@ -1536,17 +1542,18 @@ function CheckName(int i)
     if (Hit < 0)
         return;
     Old = PRI.PlayerName;
+    Whose = Eval(IsReservedName(Old), "a reserved name", ProtShown[Hit] $ "'s name");
     Level.Game.ChangeName(PC, "Player" $ PRI.PlayerID, true);
     if (PRI.PlayerName == Old)    // someone already has that name
         Level.Game.ChangeName(PC, "Player_" $ PRI.PlayerID, true);
     if (PRI.PlayerName == Old)
     {
-        Log("[TeamBalance] name protection: " $ Old $ " (GUID " $ Hash $ ") is " $ ProtShown[Hit]
-            $ "'s name - could not rename them");
+        Log("[TeamBalance] name protection: " $ Old $ " (GUID " $ Hash $ ") is " $ Whose
+            $ " - could not rename them");
         return;
     }
-    Log("[TeamBalance] name protection: " $ Old $ " (GUID " $ Hash $ ") is " $ ProtShown[Hit]
-        $ "'s name, not this GUID's - renamed to " $ PRI.PlayerName);
+    Log("[TeamBalance] name protection: " $ Old $ " (GUID " $ Hash $ ") is " $ Whose
+        $ Eval(IsReservedName(Old), "", ", not this GUID's") $ " - renamed to " $ PRI.PlayerName);
     if (Level.TimeSeconds - NameSince[i] < RankOnJoinDelay)
         NameWarn[i] = Old;    // WatchNames sends it
     else
@@ -1556,9 +1563,26 @@ function CheckName(int i)
 // The private warning, with the name they have now.
 function WarnName(PlayerController PC, string Old)
 {
-    Tell(PC, Old $ " is a registered player's name.",
-        Chr(10) $ "You play as " $ PC.PlayerReplicationInfo.PlayerName $ " now. Please use your own name."
-        $ Chr(10) $ "Is it yours? Ask an admin to link this CD key.");
+    if (IsReservedName(Old))
+        Tell(PC, Old $ " is a reserved name.",
+            Chr(10) $ "You play as " $ PC.PlayerReplicationInfo.PlayerName $ " now. Please use your own name.");
+    else
+        Tell(PC, Old $ " is a registered player's name.",
+            Chr(10) $ "You play as " $ PC.PlayerReplicationInfo.PlayerName $ " now. Please use your own name."
+            $ Chr(10) $ "Is it yours? Ask an admin to link this CD key.");
+}
+
+// Whether name N is reserved: listed for NoOwnerGuid (and maybe some GUIDs).
+function bool IsReservedName(string N)
+{
+    local string K;
+    local int i;
+
+    K = NameKey(N);
+    for (i = 0; i < ProtKey.Length; i++)
+        if (ProtKey[i] == K && ProtGuid[i] == NoOwnerGuid)
+            return true;
+    return false;
 }
 
 // The entry (ProtKey index) whose name N is, when GUID Hash isn't listed for
@@ -7422,10 +7446,10 @@ function FlushTells()
     OutQuiet.Length  = 0;
 }
 
-// The score as shown in the log and to admins, e.g. "0.70 x Mu + 0.10 x Elo".
+// The score as shown in the log and to admins, e.g. "0.70 x Mu + 0.077 x Elo".
 function string ScoreFormula()
 {
-    return Fmt2(MuWeight) $ " x Mu + " $ Fmt2(EloWeight) $ " x Elo";
+    return FmtW(MuWeight) $ " x Mu + " $ FmtW(EloWeight) $ " x Elo";
 }
 
 static function string TeamName(int T)
@@ -7454,6 +7478,19 @@ static function string Fmt2(float V)
     I = Round(V * 100.0);
     if (I < 0) { Sign = "-"; I = -I; }
     return Sign $ (I / 100) $ "." $ PadTwo(I - (I / 100) * 100);
+}
+
+// A weight: two decimals, three when it has a third ("0.70", "0.077").
+static function string FmtW(float V)
+{
+    local int I;
+    local string Sign;
+
+    I = Round(V * 1000.0);
+    if (I - (I / 10) * 10 == 0)
+        return Fmt2(V);
+    if (I < 0) { Sign = "-"; I = -I; }
+    return Sign $ (I / 1000) $ "." $ PadTwo((I - (I / 1000) * 1000) / 10) $ (I - (I / 10) * 10);
 }
 
 static function string PadTwo(int V)
@@ -7602,8 +7639,8 @@ static event string GetDescriptionText(string PropName)
         case "bEnabled":                  return "Master switch for automatic balancing.";
         case "bTournamentMode":           return "Manual override: never move players. Also turns on automatically when a server password is set (see next option).";
         case "bAutoTournamentOnPassword": return "Treat a password-locked server as a tournament and leave teams alone.";
-        case "MuWeight":                  return "A player's score is Mu weight x Mu + Elo weight x Elo (Mu = OpenSkill's skill estimate, Elo = the stats bot's Elo). Defaults 0.70 and 0.10: Mu and Elo count equally (Elo's numbers are spread about 7 times wider). With the tolerance set as a win chance, the gap limits follow the weights; that is accurate within a few percent while the Elo weight is 0.1 to 0.5 times the Mu weight, or with Elo only (Mu only: limits about 30% too tight, so more switches). With the tolerance in score points, the limits stay fixed: if you scale both weights, scale Tolerance and Target gap by the same factor. Elo weight 0 = Mu only, Mu weight 0 = Elo only.";
-        case "EloWeight":                 return "Weight of Elo in the player score (see Mu weight). Default 0.10: Mu and Elo count equally.";
+        case "MuWeight":                  return "A player's score is Mu weight x Mu + Elo weight x Elo (Mu = OpenSkill's skill estimate, Elo = the stats bot's Elo). Defaults 0.70 and 0.077: Mu and Elo count equally (Elo's numbers are spread about 9 times wider; for ratings from a stats bot older than FFN 0.2.18, whose Elo is 1.30 times smaller, use 0.10). With the tolerance set as a win chance, the gap limits follow the weights; that is accurate within a few percent while the Elo weight is 0.1 to 0.5 times the Mu weight, or with Elo only (Mu only: limits about 30% too tight, so more switches). With the tolerance in score points, the limits stay fixed: if you scale both weights, scale Tolerance and Target gap by the same factor. Elo weight 0 = Mu only, Mu weight 0 = Elo only.";
+        case "EloWeight":                 return "Weight of Elo in the player score (see Mu weight). Default 0.077: Mu and Elo count equally with the Elo of FFN 0.2.18 on (0.10 with an older stats bot, whose Elo is 1.30 times smaller).";
         case "ToleranceMode":             return "How the tolerance and target are set. Win chance (default): as the stronger team's chance of winning, e.g. 60%. At each map the mutator turns them into score points from the ratings (how far apart the players' scores are), so they keep their meaning when the Mu and Elo weights or the ratings change. Score points: a fixed team gap in score points (the two score points settings). Win chance needs at least 20 rated players in the ratings file; with fewer, the score points are used. The points in use show in !balance status and the server log (gap limits).";
         case "ToleranceWinChance":        return "With the tolerance set as win chance: teams are only rebalanced when the stronger team's chance of winning is above this, in percent (60 = 60/40). A chance from all stats logs, an average over many matches. At the default weights, 60% is a gap of about 2.5 points.";
         case "TargetWinChance":           return "With the tolerance set as win chance: when rebalancing, keep going until the stronger team's chance is at or below this, in percent (55 = 55/45, about 1.3 points at the default weights). Never above the tolerance.";
@@ -7674,7 +7711,7 @@ static event string GetDescriptionText(string PropName)
         case "bMixTeams":                 return "The game puts returning players back on their old team at each map change, so the same teams can play map after map. With this on, the pass before the match starts (when the teams show, else 2 seconds before the start; nobody has spawned, so switches are instant) swaps players until at most half of last map's teammates are together again. Only swaps that keep the gap within Target gap (one swap, or two at once when no single one will do). While the teams would still be exactly last map's, swaps within the tolerance count too, the ones closest to the best gap (SpreadMargin), so the same teams don't play twice in a row. Teammates of the maps before count too (HistoryMaps), so teams don't flip back. Needs \"Before the match: balance the teams\" (bBalanceOnMatchStart) and HistoryMaps above 0.";
         case "HistoryMaps":               return "How many maps the balancer remembers who was switched and each player's team (TeamBalanceHistory.ini in the System folder, kept across maps and restarts). Spreading moves counts switches on this map and the N maps before it; mixing teams looks at the teams of the last N maps, the last one counting most. 0 = remember nothing.";
         case "HistoryIdleMinutes":        return "Forget all switches and teams after this many minutes without a match being played, so players start fresh when they come back (usually the next day). 0 = never forget (only HistoryMaps applies).";
-        case "SpreadMargin":              return "Spreading moves over players: among moves or swaps that leave a gap within this much of the best one, the one whose players were switched least on this map and the last HistoryMaps maps is chosen. 0 = always the best gap (players switched lately only decide ties). In score points at Mu weight 0.70 and Elo weight 0.21 (the defaults before 1.3.0), where 1 point of gap is about 2.5% of win chance; with the tolerance set as a win chance, it is scaled to the weights in use like the tolerance (1.0 = about 0.6 points at the defaults).";
+        case "SpreadMargin":              return "Spreading moves over players: among moves or swaps that leave a gap within this much of the best one, the one whose players were switched least on this map and the last HistoryMaps maps is chosen. 0 = always the best gap (players switched lately only decide ties). In score points at Mu weight 0.70 and Elo weight 0.21 (the defaults before 1.3.0), where 1 point of gap is about 2.5% of win chance; with the tolerance set as a win chance, it is scaled to the weights in use like the tolerance (1.0 = about 0.5 points at the defaults).";
         case "bLogSpectatorJoins":        return "A spectator who joins a team gets no team line in the stats log from the game, so the stats bot counts them on Red whatever team they play on (wrong wins and losses). With this on, the mutator writes the team and name lines a normal join gets.";
         case "bLogSightings":             return "Record each GUID's names and raw IP addresses in TeamBalanceSightings.ini (this server only, never trimmed; on by default).";
         case "DefaultUnknownRating":      return "Mu for players missing from the ratings file, and for those in it at the stats bot's starting values (Mu 25, no Elo: not rated yet). Default 15: in the stats logs since 2025, new players played far below Mu 25 (best fit about 10; 15 leaves room for experienced newcomers).";
@@ -7686,7 +7723,7 @@ static event string GetDescriptionText(string PropName)
         case "LiveRatingsURL":            return "Address of the CTF ratings file on a web server, e.g. http://example.com/some-secret-folder/ratings.ini (uploaded there by the stats bot or GetPlayerRankings.ps1). It is downloaded at each map start; if the download fails or the file looks incomplete, the ratings already loaded are kept. Plain http only - UT2004 cannot do https. Empty = off: ratings come only from the ratings files, read at server start. A change applies from the next map.";
         case "LiveRatingsURL_BR":         return "Address of the Bombing Run ratings file on a web server, downloaded at each Bombing Run map start (used once 20 of its players have more than a few games; until then the CTF ratings). Empty = the CTF address with _BR before .ini (.../ratings.ini -> .../ratings_BR.ini). A change applies from the next map.";
         case "LiveRatingsURL_TAM":        return "Address of the Team Arena Master ratings file on a web server, downloaded at each TAM map start (used once 20 of its players have more than a few games; until then the CTF ratings). Empty = the CTF address with _TAM before .ini (.../ratings.ini -> .../ratings_TAM.ini). A change applies from the next map.";
-        case "bNameProtection":           return "A player who uses a registered player's name with a CD key that isn't theirs is renamed Player and a number at once, and told why, each time they take such a name. Names count as the same when their letters and digits match (case and accents aside). The names and their CD keys come from the stats bot: TeamBalanceNames.ini, downloaded with the live ratings (see Live names URL), or the server's own file. Off = names are left alone.";
+        case "bNameProtection":           return "A player who uses a registered player's name with a CD key that isn't theirs is renamed Player and a number at once, and told why, each time they take such a name. Names count as the same when their letters and digits match (case and accents aside). The names and their CD keys come from the stats bot: TeamBalanceNames.ini, downloaded with the live ratings (see Live names URL), or the server's own file. Names the file reserves (listed for no CD key) are kept from everyone. Off = names are left alone.";
         case "LiveNamesURL":              return "Address of the names file for name protection. Empty = TeamBalanceNames.ini in the live ratings URL's folder. Downloaded at each map start; if the download fails or looks incomplete, the names already loaded are kept. Plain http only. A change applies from the next map.";
     }
     return Super.GetDescriptionText(PropName);
@@ -7694,14 +7731,14 @@ static event string GetDescriptionText(string PropName)
 
 defaultproperties
 {
-    FriendlyName="Team Balance (Rating) v1.3.0"   // keep the version in step with const Version
+    FriendlyName="Team Balance (Rating) v1.3.1"   // keep the version in step with const Version
     RatingsClass=Class'TeamBalance.TeamBalanceRatings'
     Description="Balances CTF teams using OpenSkill/Elo ratings from the community stats bot. Server-side only."
     GroupName="TeamBalance"
 
     bEnabled=True
     MuWeight=0.70
-    EloWeight=0.10
+    EloWeight=0.077
     ChatCommandCooldown=60
     bBalanceOnMatchStart=True
     MinPlayersForBalance=3

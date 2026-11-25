@@ -128,18 +128,19 @@ function PostBeginPlay()
 
 // Name protection's matching, against the test TeamBalanceNames.ini
 // written for it: Hawk>>[X] for GUIDs 1...1 and 2...2, Jorn>>Bass>> (with
-// accents) for 3...3, plus two lines that must be ignored (a 2-letter name,
-// a bad GUID).
+// accents) for 3...3, the reserved name Admin (NoOwnerGuid) also listed for
+// 6...6, plus two lines that must be ignored (a 2-letter name, a bad GUID).
 function SelfTestNames()
 {
-    local string G1, G2, G3, G5, Jorn;
+    local string G1, G2, G3, G5, G6, Jorn;
 
     G1 = "11111111111111111111111111111111";
     G2 = "22222222222222222222222222222222";
     G3 = "33333333333333333333333333333333";
     G5 = "55555555555555555555555555555555";
+    G6 = "66666666666666666666666666666666";
     Jorn = "J" $ Chr(248) $ "rn" $ Chr(187) $ "B" $ Chr(226) $ "ss" $ Chr(187);
-    NameCase("pairs loaded (2 lines ignored)", string(ProtKey.Length), "3");
+    NameCase("pairs loaded (2 lines ignored)", string(ProtKey.Length), "5");
     NameCase("key of Hawk>>[X]", NameKey("Hawk" $ Chr(187) $ "[X]"), "hawkx");
     NameCase("unescaped Jorn>>Bass>>", Unescape("J%00F8rn%00bbB%00e2ss%00bb"), Jorn);
     NameCase("key of Jorn>>Bass>>", NameKey(Jorn), "jornbass");
@@ -154,6 +155,11 @@ function SelfTestNames()
     NameCase("Hawk (no tag), another GUID", string(NameTakenFrom("Hawk", G5)), "-1");
     NameCase("Xy (too short, ignored)", string(NameTakenFrom("Xy", G5)), "-1");
     NameCase("Yew (bad GUID, ignored)", string(NameTakenFrom("Yew", G5)), "-1");
+    NameCase("[ADMIN] (reserved), another GUID", string(NameTakenFrom("[ADMIN]", G5) >= 0), "True");
+    NameCase("A.d.m.i.n (reserved), a GUID listed for it", string(NameTakenFrom("A.d.m.i.n", G6)), "-1");
+    NameCase("[ADMIN] is reserved", string(IsReservedName("[ADMIN]")), "True");
+    NameCase("Hawk_[X] is not reserved", string(IsReservedName("Hawk_[X]")), "False");
+    NameCase("Admin2 (another name), another GUID", string(NameTakenFrom("Admin2", G5)), "-1");
     NameCase("Player12 is a default name", string(IsDefaultName(NameKey("Player12"))), "True");
     NameCase("names address", SiblingURL("http://h/x/TeamBalanceRatings.ini?k=1", "TeamBalanceNames.ini"),
         "http://h/x/TeamBalanceNames.ini?k=1");

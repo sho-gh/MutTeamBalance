@@ -5,6 +5,14 @@ License, version 3 or later, with an additional permission for combining it
 with Unreal Tournament 2004 (see NOTICE). Versions up to 1.1.1 were released
 into the public domain (The Unlicense) and stay so.
 
+## 1.3.1 (2026-11-24)
+
+- `EloWeight` 0.077 by default (was 0.10), for the stats bot's Elo from
+  FFN 0.2.18 on, which is 1.30 times larger: Mu and Elo still count equally.
+  Use 0.10 with an older stats bot.
+- Reserved names: the names file can list a name for no CD key (such as
+  `Admin`), and a player who takes it is renamed.
+
 ## 1.3.0 (2026-11-22)
 
 - Ratings per game type: Bombing Run and Team Arena Master can have their

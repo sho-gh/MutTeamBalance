@@ -19,6 +19,11 @@
 // the file stays plain ASCII (the engine's ini reader can take a backslash in
 // quotes as an escape, hence %). Names are compared by their letters and
 // digits only (NameKey), so "Hawk_[X]" and "HaWk(X)" are the same name.
+//
+// A reserved name, one nobody may use, is a line with the GUID no CD key has
+// (32 zeros, MutTeamBalance.NoOwnerGuid):
+//   NameOwner=(PlayerName="Admin",Guid="00000000000000000000000000000000")
+// GUIDs listed for the same name keep it, as for any other name.
 //=============================================================================
 class TeamBalanceNames extends Object
     config(TeamBalanceNames);
