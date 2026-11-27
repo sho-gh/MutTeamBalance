@@ -37,3 +37,6 @@ Sightings*.csv
 LogIndex.csv
 ReportSalt.txt
 SyncHistory.log
+
+# Private notes and tools (a separate, private repository)
+/private/

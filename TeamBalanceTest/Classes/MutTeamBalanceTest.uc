@@ -73,7 +73,20 @@
 //     "self-test" lines say what each should do and what it did.
 //   * bSelfTestIdle: idle players (IdleSeconds) checked with no human: a
 //     bot acts idle; the warning, an admin check that must leave it alone,
-//     its leave, and the leave check after the cooldown (SelfTestIdle).
+//     its leave, and the leave check LeaveWaitSeconds later (SelfTestIdle).
+//   * "mutate tbremove <name>" makes a bot count as kicked or banned while it
+//     stays in the game, as a player does until their connection closes
+//     (BeingRemoved); "mutate tbleave <name>" then makes it leave.
+//   * "mutate tbkickme" (not logged in as admin) kicks the player who typed
+//     it, as WebAdmin's Kick does, and logs what is left of their controller
+//     right after it: destroyed (bDeleteMe), or kept while the connection
+//     closes (bPendingDestroy), and whether the balancer counts them as gone.
+//   * bSelfTestRemove: that checked with no human (SelfTestRemove): a swap
+//     is queued, its partner is "kicked", and the swap must be cancelled,
+//     the leave noted at once and only once.
+//   * bSelfTestJoin: a join that escalates, with no human (SelfTestJoin):
+//     a bot joins an uneven 3 v 3 and makes it 4 v 3; the check after the
+//     join must switch an established bot, once.
 //   * bSelfTestNames: name protection's matching checked with no human, at
 //     the map start, against System\TeamBalanceNames.ini as written for it
 //     (see SelfTestNames): names, escapes, GUIDs, the download address. The
@@ -106,8 +119,13 @@ var float               SelfWait;      // ...until when the next switch waits fo
 var config bool         bSelfTestIdle; // idle self-test without a human (SelfTestIdle)
 var Controller          SelfIdle;      // ...its idle bot
 var array<string>       IdleBots;      // bots that act idle ("mutate tbidle", SelfTestIdle)
+var config bool         bSelfTestRemove; // a kicked or banned player, without a human (SelfTestRemove)
+var config bool         bSelfTestJoin;   // a join that escalates, without a human (SelfTestJoin)
+var Controller          SelfBot;       // ...the bot "kicked" / the bot that joins
+var array<string>       RemovedBots;   // bots that count as kicked or banned ("mutate tbremove", SelfTestRemove)
 var config bool         bSelfTestNames; // name protection's matching, no human needed (SelfTestNames)
 var int                 NamesOk, NamesRun; // ...cases passed and run
+var int                 GapOk, GapRun;  // the gap self-test's cases passed and run (SelfTestGap)
 var config string       NameCheckName;  // after each names load: is this name (% escapes) taken from...
 var config string       NameCheckGuid;  // ...this GUID, and do all GUIDs listed for it keep it? (NameCheck)
 
@@ -123,7 +141,129 @@ function PostBeginPlay()
     Log("[TeamBalanceTest] TEST BUILD: bots are balanced like players. BotScores="
         $ BotScores.Length $ " entries");
     if (bSelfTestNames)
-        SelfTestNames();
+    {
+        // The names cases are for the test file (System\TeamBalanceNames.ini).
+        // From the second map on the names are an earlier map's download.
+        if (class'TeamBalanceNames'.default.LoadedFrom == "")
+            SelfTestNames();
+        else
+            Log("[TeamBalanceTest] self-test names skipped: the names are from "
+                $ class'TeamBalanceNames'.default.LoadedFrom $ ", not the test file");
+        SelfTestGap();
+    }
+}
+
+// The own-switch self-test's gaps (SelfTestSwitch) are worked out without
+// the extra player's points.
+function UpdateGapLimits()
+{
+    Super.UpdateGapLimits();
+    if (bSelfTestSwitch)
+        ExtraPts = 0.0;
+}
+
+// The gap with sizes one apart (ExtraPts, SignedGap) and a join swap undone
+// when the joiner leaves (NoteJoinerLeft), no human needed; run with the
+// names self-test. 4 v 3: totals 98.4 (avg 24.6) v 95.1 (avg 31.7). Then
+// no gap with an empty team, the leave check's wait, when a check
+// escalates, and nobody counting as removed.
+function SelfTestGap()
+{
+    local float OldExtra, OldTol, OldFactor;
+    local bool bOldTotals, bOldLeave;
+    local int A, B;
+
+    OldExtra = ExtraPts;
+    bOldTotals = bUnevenTotals;
+    bUnevenTotals = true;
+    ExtraPts = 0.0;
+    GapCase("4 v 3, totals only", SignedGap(98.4, 4, 95.1, 3), 0.943);
+    ExtraPts = 16.0;
+    GapCase("4 v 3, 16 per extra player", SignedGap(98.4, 4, 95.1, 3), 5.514);
+    GapCase("3 v 4, the bigger team Blue", SignedGap(95.1, 3, 98.4, 4), -5.514);
+    GapCase("5 v 4, totals 180 v 180", SignedGap(180.0, 5, 180.0, 4), 3.556);
+    GapCase("3 v 3: no extra player", SignedGap(90.0, 3, 81.0, 3), 3.0);
+    bUnevenTotals = false;
+    GapCase("averages (bUnevenTotals off)", SignedGap(98.4, 4, 95.1, 3), -7.1);
+    ExtraPts = OldExtra;
+    bUnevenTotals = bOldTotals;
+
+    // a player swapped for joiner 9001, who leaves: the move no longer counts
+    A = TrackIndex(9002);
+    TrkMoves[A] = 1;
+    TrkSwapFor[A] = 9001;
+    TrkSwapAt[A] = Level.TimeSeconds;
+    NoteJoinerLeft(9001, "Tester");
+    GapCase("joiner left at once: moves", TrkMoves[A], 0.0);
+    GapCase("joiner left at once: link cleared", TrkSwapFor[A], -1.0);
+    // ...and one whose joiner leaves after JoinGraceSeconds: it still counts
+    B = TrackIndex(9004);
+    TrkMoves[B] = 1;
+    TrkSwapFor[B] = 9003;
+    TrkSwapAt[B] = Level.TimeSeconds - JoinGraceSeconds - 1.0;
+    NoteJoinerLeft(9003, "Tester");
+    GapCase("joiner left later: moves", TrkMoves[B], 1.0);
+    NoteJoinerLeft(9005, "Tester");
+    GapCase("another player left: moves", TrkMoves[A], 0.0);
+
+    // an empty team: no gap (TeamSummary works on GTeam / GScore)
+    GTeam.Length = 1;
+    GScore.Length = 1;
+    GTeam[0] = 0;
+    GScore[0] = 15.4;
+    TextCase("1 v 0: no gap", TeamSummary(true), "Red (1) avg 15.4 | Blue (0) | Gap n/a");
+    GTeam[1] = 1;
+    GScore[1] = 10.5;
+    TextCase("1 v 1: the gap", string(InStr(TeamSummary(true), "| Blue (1) avg 10.5 | Gap 4.9 |") > 0), "True");
+    GTeam.Length = 0;
+    GScore.Length = 0;
+
+    // any leave, an idle move too: the leave check LeaveWaitSeconds later
+    bOldLeave = bLeaveRebalance;
+    bLeaveRebalance = true;
+    NoteLeave("Tester", 0);
+    GapCase("leave check due after LeaveWaitSeconds", LeaveDue - Level.TimeSeconds, LeaveWaitSeconds);
+    EndLeavePasses();
+    bLeaveRebalance = bOldLeave;
+
+    // escalation over Tolerance x EscalationFactor; a joiner pass once per join
+    OldTol = TolPts;
+    OldFactor = EscalationFactor;
+    TolPts = 2.0;
+    EscalationFactor = 1.5;
+    GapCase("escalates at 3.5 (limit 3.0)", byte(EscalatesAt(3.5)), 1.0);
+    GapCase("not at 2.9", byte(EscalatesAt(2.9)), 0.0);
+    bJoinerPass = true;
+    JoinEscalations = 0;
+    GapCase("joiner pass, no join to escalate for", byte(EscalatesAt(3.5)), 0.0);
+    JoinEscalations = 1;
+    GapCase("joiner pass after a join", byte(EscalatesAt(3.5)), 1.0);
+    EscalationFactor = 0.0;
+    GapCase("EscalationFactor 0: never", byte(EscalatesAt(9.0)), 0.0);
+    bJoinerPass = false;
+    JoinEscalations = 0;
+    TolPts = OldTol;
+    EscalationFactor = OldFactor;
+    GapCase("nobody: counts as removed", byte(BeingRemoved(None)), 1.0);
+    Log("[TeamBalanceTest] self-test gap: " $ GapOk $ " of " $ GapRun $ " cases ok");
+}
+
+function GapCase(string What, float Got, float Want)
+{
+    GapRun++;
+    if (Abs(Got - Want) < 0.01)
+        GapOk++;
+    else
+        Log("[TeamBalanceTest] self-test gap FAILED: " $ What $ ": got " $ Got $ ", want " $ Want);
+}
+
+function TextCase(string What, string Got, string Want)
+{
+    GapRun++;
+    if (Got == Want)
+        GapOk++;
+    else
+        Log("[TeamBalanceTest] self-test gap FAILED: " $ What $ ": got '" $ Got $ "', want '" $ Want $ "'");
 }
 
 // Name protection's matching, against the test TeamBalanceNames.ini
@@ -211,6 +351,10 @@ function Timer()
         SelfTestSwitch();
     else if (bSelfTestIdle)
         SelfTestIdle();
+    else if (bSelfTestRemove)
+        SelfTestRemove();
+    else if (bSelfTestJoin)
+        SelfTestJoin();
     else if (SelfTestRed.Length > 0 && SelfTestBlue.Length > 0 && Level.Game.bWaitingToStartMatch)
         SelfTestMix();
     Super.Timer();
@@ -325,7 +469,8 @@ function SelfTestSwitch()
 // the tolerance, over the target), and Red's 40 acts idle. Expected: its
 // warning 15 s later; an admin check then (best swap: the idle bot, gap 1.25)
 // takes 33 instead; at 30 s it goes (a bot leaves); the leave check comes
-// after the cooldown, not LeaveWaitSeconds later.
+// LeaveWaitSeconds later, as after any leave (since 1.3.2; the cooldown only
+// before).
 function SelfTestIdle()
 {
     local int i, k;
@@ -413,7 +558,8 @@ function SelfTestIdle()
         SelfStage = 5;
         Log("[TeamBalanceTest] self-test: idle bot gone after " $ Fmt1(Level.TimeSeconds - SelfWait)
             $ " s (expected 30) | " $ SelfTestTeams() $ " | leave check due in "
-            $ Fmt1(FMax(LeaveDue - Level.TimeSeconds, 0)) $ " s, cooldown " $ CooldownLeft() $ " s");
+            $ Fmt1(FMax(LeaveDue - Level.TimeSeconds, 0)) $ " s (expected " $ LeaveWaitSeconds $ "), cooldown "
+            $ CooldownLeft() $ " s");
         SelfWait = Level.TimeSeconds;
         return;
     }
@@ -422,6 +568,211 @@ function SelfTestIdle()
         SelfStage = 6;
         Log("[TeamBalanceTest] self-test: leave check done " $ Fmt1(Level.TimeSeconds - SelfWait)
             $ " s after the leave | " $ SelfTestTeams() $ ", waiting " $ PendCtrl.Length);
+    }
+}
+
+// A kicked or banned player checked without a human (bSelfTestRemove,
+// MinPlayersForBalance 3 or less). 8 bots score 30 until the match runs; then
+// Red gets 45 40 30 30 and Blue 30 each (gap 6.25), an admin check queues a
+// swap (gap 1.25 after it), and its Blue bot counts as kicked but stays in
+// the game (RemovedBots, BeingRemoved). Expected a tick later: the swap
+// cancelled, the bot off the roster and not watched for idling, its leave
+// noted, the leave check LeaveWaitSeconds later; then it really leaves (the
+// connection closes), and no second leave is noted.
+function SelfTestRemove()
+{
+    local int i, k;
+
+    if (SelfStage == 0)
+    {
+        SelfStage = 1;
+        AddPreStartBots(8);
+        return;
+    }
+    if (SelfStage == 1)
+    {
+        if (BuildRoster() < 8)
+            return;
+        for (i = 0; i < GCtrl.Length; i++)
+        {
+            OvName[i] = GCtrl[i].PlayerReplicationInfo.PlayerName;
+            OvScore[i] = 30;
+        }
+        SelfStage = 2;
+        Level.Game.StartMatch();
+        return;
+    }
+    if (SelfStage == 2)
+    {
+        if (Level.Game.bWaitingToStartMatch || !bTeamsNoted || MatchStartTime <= 0.0)
+            return;    // MatchStartTime: the match-start pass is done (with everyone at 30)
+        BuildRoster();
+        Recompute();
+        if (N0 != 4 || N1 != 4)
+        {
+            Log("[TeamBalanceTest] self-test: the game made " $ N0 $ " v " $ N1 $ ", not 4 v 4");
+            SelfStage = 99;
+            return;
+        }
+        OvName.Length = 0;
+        OvScore.Length = 0;
+        for (i = 0; i < GCtrl.Length; i++)
+        {
+            OvName[i] = GCtrl[i].PlayerReplicationInfo.PlayerName;
+            OvScore[i] = 30;
+            if (GTeam[i] == 0 && k < 2)
+            {
+                OvScore[i] = 45 - 5 * k;
+                k++;
+            }
+        }
+        bAdminCheck = true;
+        RunBalance(false, None);
+        bAdminCheck = false;
+        if (PendCtrl.Length == 0 || PendPartner[0] == None)
+        {
+            Log("[TeamBalanceTest] self-test: the admin check queued no swap | " $ SelfTestTeams());
+            SelfStage = 99;
+            return;
+        }
+        SelfBot = PendPartner[0];
+        Log("[TeamBalanceTest] self-test: swap queued: " $ PendCtrl[0].PlayerReplicationInfo.PlayerName $ "+"
+            $ SelfBot.PlayerReplicationInfo.PlayerName $ " | " $ SelfTestTeams() $ " | now "
+            $ SelfBot.PlayerReplicationInfo.PlayerName $ " counts as kicked, still in the game");
+        RemovedBots[RemovedBots.Length] = SelfBot.PlayerReplicationInfo.PlayerName;
+        SelfStage = 3;
+        return;
+    }
+    if (SelfStage == 3)
+    {
+        // a tick later: ProcessDeferred and WatchTeams have run
+        BuildRoster();
+        Log("[TeamBalanceTest] self-test: swap cancelled " $ (PendCtrl.Length == 0) $ " (expected True) | off the roster "
+            $ (RosterIndexOf(SelfBot) < 0) $ " (expected True) | watched for idling " $ IdleWatched(SelfBot)
+            $ " (expected False) | leaves noted " $ LeaveCount $ " (expected 1), leave check due in "
+            $ Fmt1(FMax(LeaveDue - Level.TimeSeconds, 0)) $ " s (expected " $ LeaveWaitSeconds $ ") | " $ SelfTestTeams());
+        DeathMatch(Level.Game).KillBot(SelfBot);    // its connection closes
+        SelfStage = 4;
+        return;
+    }
+    if (SelfStage == 4)
+    {
+        SelfStage = 5;
+        Log("[TeamBalanceTest] self-test: after it left: leaves noted " $ LeaveCount $ " (expected 1) | " $ SelfTestTeams());
+    }
+}
+
+// A join that escalates, checked without a human (bSelfTestJoin, bJoinSwaps
+// on, bMidMatchBalance off, MinPlayersForBalance 3 or less). 6 bots score 30
+// until the match runs; then Red gets 50 40 30 and Blue 20 each, and a bot
+// scoring 10 joins Red: 4 v 3. No swap with the joiner helps, so before 1.3.2
+// the check after the join switched nobody ("swaps with them only"); now,
+// with the gap over Tolerance x EscalationFactor, it escalates once and
+// switches an established bot, and no escalation is left for the next check.
+function SelfTestJoin()
+{
+    local DeathMatch DM;
+    local Bot B;
+    local int i, k;
+    local string S;
+
+    if (SelfStage == 0)
+    {
+        SelfStage = 1;
+        DeathMatch(Level.Game).MinPlayers = 6;    // else the game adds a 7th bot at the start (this map only)
+        AddPreStartBots(6);
+        return;
+    }
+    if (SelfStage == 1)
+    {
+        if (BuildRoster() < 6)
+            return;
+        for (i = 0; i < GCtrl.Length; i++)
+        {
+            OvName[i] = GCtrl[i].PlayerReplicationInfo.PlayerName;
+            OvScore[i] = 30;
+        }
+        SelfStage = 2;
+        Level.Game.StartMatch();
+        return;
+    }
+    if (SelfStage == 2)
+    {
+        if (Level.Game.bWaitingToStartMatch || !bTeamsNoted || MatchStartTime <= 0.0)
+            return;
+        BuildRoster();
+        Recompute();
+        if (N0 != 3 || N1 != 3)
+        {
+            Log("[TeamBalanceTest] self-test: the game made " $ N0 $ " v " $ N1 $ ", not 3 v 3");
+            SelfStage = 99;
+            return;
+        }
+        OvName.Length = 0;
+        OvScore.Length = 0;
+        for (i = 0; i < GCtrl.Length; i++)
+        {
+            OvName[i] = GCtrl[i].PlayerReplicationInfo.PlayerName;
+            OvScore[i] = 20;
+            if (GTeam[i] == 0)
+            {
+                OvScore[i] = 50 - 10 * k;
+                k++;
+            }
+        }
+        // the joiner, as DeathMatch.AddBot adds a bot during the match, on Red
+        DM = DeathMatch(Level.Game);
+        if (DM.NumPlayers + DM.NumBots + 1 > DM.MinPlayers)
+            DM.MinPlayers = DM.NumPlayers + DM.NumBots + 1;    // else it leaves at once (TooManyBots)
+        B = DM.SpawnBot();
+        if (B == None)
+        {
+            Log("[TeamBalanceTest] self-test: no bot could join");
+            SelfStage = 99;
+            return;
+        }
+        B.PlayerReplicationInfo.PlayerID = DM.CurrentID++;
+        DM.NumBots++;
+        if (B.PlayerReplicationInfo.Team == None || B.PlayerReplicationInfo.Team.TeamIndex != 0)
+        {
+            TeamGame(Level.Game).ChangeTeam(B, 0, true);
+            TeamGame(Level.Game).Teams[0].AI.SetBotOrders(B, None);
+        }
+        B.GotoState('Dead', 'MPStart');
+        OvName[OvName.Length] = B.PlayerReplicationInfo.PlayerName;
+        OvScore[OvScore.Length] = 10;
+        SelfBot = B;
+        SelfWait = Level.TimeSeconds;
+        Log("[TeamBalanceTest] self-test: " $ B.PlayerReplicationInfo.PlayerName $ " (10) joins Red | " $ SelfTestTeams()
+            $ " | tolerance " $ Fmt2(TolPts) $ ", escalates over " $ Fmt2(TolPts * EscalationFactor)
+            $ ", extra player " $ Fmt1(ExtraPts));
+        SelfStage = 3;
+        return;
+    }
+    if (SelfStage == 3)
+    {
+        // the check after the join (SlowTimer's joiner pass) queues a switch, or finds none in 20 s
+        if (PendCtrl.Length == 0 && Level.TimeSeconds - SelfWait < 20)
+            return;
+        for (i = 0; i < PendCtrl.Length; i++)
+        {
+            S = S $ " " $ PendCtrl[i].PlayerReplicationInfo.PlayerName;
+            if (PendPartner[i] != None)
+                S = S $ "+" $ PendPartner[i].PlayerReplicationInfo.PlayerName;
+            if (PendCtrl[i] != SelfBot && PendPartner[i] != SelfBot)
+                k++;
+        }
+        Log("[TeamBalanceTest] self-test: after the join, queued:" $ S $ " | an established bot switches " $ (k > 0)
+            $ " (expected True) | escalations left " $ JoinEscalations $ " (expected 0) | " $ SelfTestTeams());
+        SelfWait = Level.TimeSeconds;
+        SelfStage = 4;
+        return;
+    }
+    if (SelfStage == 4 && (PendCtrl.Length == 0 || Level.TimeSeconds - SelfWait >= 60))
+    {
+        SelfStage = 5;
+        Log("[TeamBalanceTest] self-test: switched (still waiting " $ PendCtrl.Length $ ") | " $ SelfTestTeams()
+            $ " (expected within the tolerance)");
     }
 }
 
@@ -643,7 +994,7 @@ function int BuildRoster()
     for (C = Level.ControllerList; C != None; C = C.NextController)
     {
         PRI = C.PlayerReplicationInfo;
-        if (PRI == None || PRI.bOnlySpectator || PRI.Team == None)
+        if (PRI == None || PRI.bOnlySpectator || PRI.Team == None || BeingRemoved(C))
             continue;
         if (PlayerController(C) == None && !PRI.bBot)
             continue;
@@ -1049,7 +1400,69 @@ function bool IsIdleBot(Controller C)
 function bool IdleWatched(Controller C)
 {
     return Super.IdleWatched(C) || (Bot(C) != None && C.PlayerReplicationInfo != None
-        && C.PlayerReplicationInfo.Team != None);
+        && C.PlayerReplicationInfo.Team != None && !BeingRemoved(C));
+}
+
+// A bot marked with "mutate tbremove" (or by SelfTestRemove) counts as kicked
+// or banned while it stays in the game, as a player does until the
+// connection closes.
+function bool BeingRemoved(Controller C)
+{
+    local int i;
+
+    if (Super.BeingRemoved(C))
+        return true;
+    if (C.PlayerReplicationInfo == None)
+        return false;
+    for (i = 0; i < RemovedBots.Length; i++)
+        if (RemovedBots[i] ~= C.PlayerReplicationInfo.PlayerName)
+            return true;
+    return false;
+}
+
+// "mutate tbkickme": the server kicks the player who typed it, as WebAdmin's
+// Kick does (AccessControl.KickPlayer: the message, then Destroy), and logs
+// what is left of their controller right after it. The engine keeps a
+// connected player's controller until the connection has closed: if it marks
+// it bPendingDestroy, the balancer counts them as gone at once (BeingRemoved).
+function TestKickMe(PlayerController Sender)
+{
+    local string Who;
+    local bool bKicked;
+
+    if (Sender == None || Sender.PlayerReplicationInfo == None || Level.Game.AccessControl == None)
+        return;
+    Who = Sender.PlayerReplicationInfo.PlayerName;
+    bKicked = Level.Game.AccessControl.KickPlayer(Sender);
+    if (!bKicked)
+    {
+        TestTell(Sender, "Not kicked: an admin is never kicked. Use adminlogout first.");
+        Log("[TeamBalanceTest] tbkickme: " $ Who $ " not kicked (an admin)");
+        return;
+    }
+    BuildRoster();
+    Log("[TeamBalanceTest] tbkickme: " $ Who $ " kicked | right after it: bDeleteMe " $ Sender.bDeleteMe
+        $ ", bPendingDestroy " $ Sender.bPendingDestroy $ ", counts as removed " $ BeingRemoved(Sender)
+        $ ", on the roster " $ (RosterIndexOf(Sender) >= 0) $ " (expected: removed True, on the roster False)");
+}
+
+// "mutate tbremove <name>": that bot counts as kicked or banned from now on
+// (BeingRemoved) but stays in the game; "mutate tbleave <name>" ends it.
+function TestRemove(string PlayerName, PlayerController Sender)
+{
+    local Controller C;
+
+    for (C = Level.ControllerList; C != None; C = C.NextController)
+        if (Bot(C) != None && C.PlayerReplicationInfo != None && C.PlayerReplicationInfo.PlayerName ~= PlayerName)
+            break;
+    if (C == None)
+    {
+        TestTell(Sender, "No bot " $ PlayerName $ ".");
+        return;
+    }
+    RemovedBots[RemovedBots.Length] = C.PlayerReplicationInfo.PlayerName;
+    TestTell(Sender, C.PlayerReplicationInfo.PlayerName $ " counts as kicked (test): gone for the balancer,"
+        $ " still in the game. tbleave makes it leave.");
 }
 
 function bool IdleActive(Controller C, int T)
@@ -1074,7 +1487,6 @@ function MoveIdle(Controller C, int Limit)
     }
     Who = C.PlayerReplicationInfo.PlayerName;
     From = TeamName(C.PlayerReplicationInfo.Team.TeamIndex);
-    IdleLeftID[IdleLeftID.Length] = C.PlayerReplicationInfo.PlayerID;
     DeathMatch(Level.Game).KillBot(C);
     Log("[TeamBalance] idle: " $ Who $ " moved from " $ From $ " to spectators after " $ Limit $ " s (test: the bot left)");
 }
@@ -1310,6 +1722,10 @@ function Mutate(string MutateString, PlayerController Sender)
         TestSwitch(Rest, Sender);
     else if (Cmd ~= "tbleave" && Rest != "")
         TestLeave(Rest, Sender);
+    else if (Cmd ~= "tbremove" && Rest != "")
+        TestRemove(Rest, Sender);
+    else if (Cmd ~= "tbkickme")
+        TestKickMe(Sender);
     else if (Cmd ~= "tbidle" && Rest != "")
         TestIdle(Rest, Sender);
     else if (Cmd ~= "tbping" && Rest != "")

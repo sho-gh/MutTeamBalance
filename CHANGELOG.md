@@ -5,6 +5,23 @@ License, version 3 or later, with an additional permission for combining it
 with Unreal Tournament 2004 (see NOTICE). Versions up to 1.1.1 were released
 into the public domain (The Unlicense) and stay so.
 
+## 1.3.2 (not released yet)
+
+- `ExtraPlayerPoints` (16): with team sizes one apart, the bigger team's
+  total counts 16 points more per extra player, so uneven teams the
+  balancer calls even are even. 0 = as before.
+- A kicked or banned player leaves the balancer at once, not when their
+  connection closes; a switch waiting for them is cancelled.
+- When a player who joined leaves again within `JoinGraceSeconds` of their
+  join swap, the player swapped for them may be sent back.
+- After an idle move, the leave check waits `LeaveWaitSeconds`, as after
+  any leave.
+- With a gap over the escalation gap (`EscalationFactor`), the check after a
+  join may move or swap anyone, once per player who joined.
+- A player who joins as the match starts is left to the match-start check.
+- Ratings entries with odd numbers are named in the log (the first 5).
+- With an empty team, team lines say `Gap n/a`.
+
 ## 1.3.1 (2026-11-24)
 
 - `EloWeight` 0.077 by default (was 0.10), for the stats bot's Elo from
