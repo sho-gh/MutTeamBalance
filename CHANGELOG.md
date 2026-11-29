@@ -5,7 +5,7 @@ License, version 3 or later, with an additional permission for combining it
 with Unreal Tournament 2004 (see NOTICE). Versions up to 1.1.1 were released
 into the public domain (The Unlicense) and stay so.
 
-## 1.3.2 (not released yet)
+## 1.3.2 (2026-11-27)
 
 - `ExtraPlayerPoints` (16): with team sizes one apart, the bigger team's
   total counts 16 points more per extra player, so uneven teams the
